@@ -1,8 +1,6 @@
 import { NativeEndpoint, nativeNetworkReport } from './native-endpoint.js';
 import { withScreenStartBitrate } from '../video-sender-settings.js';
 
-// Network SDP/candidates belong to Pion. The Chromium PC is only the local
-// H.264/Opus bridge. Never signal its addresses, fingerprint or ICE credentials.
 export class NativeScreenConnection extends EventTarget {
   constructor(receive, bitrateKbps = 4500, audioOnly = false) {
     super();
@@ -23,6 +21,7 @@ export class NativeScreenConnection extends EventTarget {
       else this.pending.push(candidate);
     };
     this.endpoint.onfeedback = sample => {
+      if (sample.burst || sample.bitrate > 0) return this.updateVideo(sample);
       this.feedback = { fractionLost: sample.fractionLost / 256, jitter: sample.jitter / 90000, timestamp: performance.now() };
     };
     this.local.ontrack = event => this.ontrack?.(event);
@@ -56,7 +55,8 @@ export class NativeScreenConnection extends EventTarget {
     });
     this.bridgeReady = true;
     for (const candidate of this.localCandidates.splice(0)) await this.endpoint.command('local-candidate', { candidate });
-    const bridgeAnswer = this.receive ? localAnswer : withScreenStartBitrate(localAnswer, this.bitrateLimit / 1000);
+    const initial = Math.min(this.bitrateLimit, this.endpoint.initialBitrate || this.bitrateLimit);
+    const bridgeAnswer = this.receive ? localAnswer : withScreenStartBitrate(localAnswer, initial / 1000);
     await this.local.setRemoteDescription({ type: 'answer', sdp: bridgeAnswer });
     return { type, sdp };
   }
@@ -71,19 +71,45 @@ export class NativeScreenConnection extends EventTarget {
     this.remoteDescription = description;
   }
   addIceCandidate(candidate) { return this.endpoint.candidate(candidate); }
-  async getStats() {
-    const [local, network] = await Promise.all([this.local.getStats(), this.endpoint.stats()]);
-    if (!this.receive && network.availableBitrate > 0) {
-      const sender = this.getSenders().find(value => value.track?.kind === 'video');
+  updateVideo({ bitrate, burst } = {}) {
+    if (this.closed || this.receive || this.audioOnly) return;
+    if (bitrate > 0) this.videoBudget = Math.min(this.bitrateLimit, bitrate);
+    // Let a damaged group of frames drain before sending the next key frame.
+    if (burst && !this.resumeTimer) {
+      this.resumeTimer = setTimeout(() => {
+        this.resumeTimer = null;
+        this.updateVideo();
+      }, 180);
+    }
+    this.videoUpdates = (this.videoUpdates || Promise.resolve())
+      .then(() => this.applyVideoBudget()).catch(error => this.endpoint.fail(error));
+  }
+  async applyVideoBudget() {
+    if (this.closed) return;
+    const sender = this.getSenders().find(value => value.track?.kind === 'video');
+    // Another encoder update may invalidate the transaction. Retry once with fresh parameters.
+    for (let attempt = 0; attempt < 2 && !this.closed; attempt++) {
       const params = sender?.getParameters();
-      const limit = Math.min(this.bitrateLimit, network.availableBitrate);
-      if (params?.encodings?.[0] && Math.abs((params.encodings[0].maxBitrate || 0) - limit) > limit * 0.05) {
-        params.encodings[0].maxBitrate = limit;
-        await sender.setParameters(params).catch(() => {});
+      const encoding = params?.encodings?.[0];
+      if (!encoding || sender.track?.readyState !== 'live') return;
+      const active = !this.resumeTimer;
+      const limit = this.videoBudget || this.bitrateLimit;
+      if (encoding.active === active && encoding.maxBitrate === limit) return;
+      const resume = active && !encoding.active;
+      encoding.active = active;
+      encoding.maxBitrate = limit;
+      try {
+        const keyFrame = resume && !attempt ? { encodingOptions: [{ keyFrame: true }] } : undefined;
+        await sender.setParameters(params, keyFrame);
+        return;
+      } catch (error) {
+        if (attempt && resume && !this.closed) throw error;
       }
     }
+  }
+  async getStats() {
+    const [local, network] = await Promise.all([this.local.getStats(), this.endpoint.stats()]);
     const result = new Map(local);
-    // Preserve actual decoder/encoder counters, and remove loopback path metrics.
     for (const [id, item] of local) {
       if (['local-candidate','remote-candidate','candidate-pair','transport','remote-inbound-rtp'].includes(item.type)) result.delete(id);
       if (item.type === 'outbound-rtp' && item.kind === 'video' && this.feedback && !this.receive) {
@@ -101,6 +127,7 @@ export class NativeScreenConnection extends EventTarget {
   close() {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.resumeTimer);
     this.endpoint.close();
     this.local.onicecandidate = this.local.ontrack = this.local.onconnectionstatechange = null;
     this.local.close();

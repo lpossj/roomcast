@@ -36,6 +36,7 @@ https://github.com/obsproject/obs-deps/blob/2025-08-23/deps.ffmpeg/70-libdatacha
 The source repository includes submodule references for the bundled dependencies; use that pinned revision recursively for corresponding source.
 MPL text and original libjuice/libsrtp/nlohmann-json/plog/usrsctp notices are retained in
 electron/native-media/MPL-2.0.txt and LIBDATACHANNEL-LICENSES.txt inside app.asar and the source archive.
+File-specific license for electron/native-media/roomcast-native-rtc.c: MPL-2.0.
 The Roomcast native transport helper's source/build instructions are in electron/native-media/;
 it dynamically loads the existing DLL and does not modify libdatachannel.
 

@@ -1,4 +1,3 @@
-// Native Roomcast transport. The control interface is an inherited local pipe.
 package main
 
 import (
@@ -13,6 +12,7 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -55,6 +55,7 @@ type peer struct {
 	bridge                     *webrtc.PeerConnection
 	bridgeMux                  *ice.UDPMuxDefault
 	sourceVideo                atomic.Uint32
+	lastBudget                 atomic.Int64
 	id                         string
 	pc                         *webrtc.PeerConnection
 	mux                        *preparedSocket
@@ -74,6 +75,7 @@ type peer struct {
 	restartUsed                bool
 }
 
+var boundActiveTCP string
 var outputMu sync.Mutex
 var peers = map[string]*peer{}
 var prepared = map[string]*preparedSocket{}
@@ -137,7 +139,7 @@ func mediaCodecs(c command) (*webrtc.MediaEngine, webrtc.RTPCodecCapability, web
 	return media, videoCodec, audioCodec, nil
 }
 
-func newPeer(c command) (*peer, error) {
+func newPeer(c command, offer string) (*peer, error) {
 	if !idPattern.MatchString(c.ID) || len(peers) >= 32 || peers[c.ID] != nil || (!c.Control && !c.Video && !c.Audio) {
 		return nil, errors.New("invalid-session")
 	}
@@ -155,11 +157,15 @@ func newPeer(c command) (*peer, error) {
 	}
 	settings := webrtc.SettingEngine{}
 	settings.SetNet(mux.network)
+	if c.LocalOffer != "" && c.Receive && c.Video {
+		// Keep duplicate protection while allowing late repairs within the 512-packet NACK history.
+		settings.SetSRTPReplayProtectionWindow(512)
+	}
 	settings.SetInterfaceFilter(func(name string) bool { return !campusAdapter.MatchString(name) })
-	if mux.listenPhysicalTCP != nil {
-		// Pion creates active ICE-TCP sockets with its own unpinned dialer.
-		// The browser can dial our physical listeners; never dial via the OS default route.
-		settings.DisableActiveTCP(true)
+	if mux.physicalIPs != nil {
+		settings.SetIPFilter(func(ip net.IP) bool { return mux.physicalIPs[ip.String()] != 0 })
+		settings.SetRemoteIPFilter(func(ip net.IP) bool { return ip.IsGlobalUnicast() })
+		settings.DisableActiveTCP(boundActiveTCP != "1")
 	}
 	settings.SetICEUDPMux(mux)
 	types := []webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6}
@@ -181,7 +187,7 @@ func newPeer(c command) (*peer, error) {
 		if !c.Receive {
 			limit = max(128000, min(c.Bitrate, 100000000))
 		}
-		registry, budget, err = bridgeInterceptors(media, limit)
+		registry, budget, err = bridgeInterceptors(media, limit, strings.Contains(offer, "transport-wide-cc") && strings.Contains(offer, "transport-cc"))
 	} else {
 		err = webrtc.RegisterDefaultInterceptors(media, registry)
 	}
@@ -190,8 +196,6 @@ func newPeer(c command) (*peer, error) {
 		return nil, err
 	}
 	api := webrtc.NewAPI(webrtc.WithMediaEngine(media), webrtc.WithInterceptorRegistry(registry), webrtc.WithSettingEngine(settings))
-	// Do not ask stock gathering to open additional STUN sockets. Explicit survey
-	// candidates below reference the media socket; ICE still validates each pair.
 	pc, err := api.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		_ = mux.Close()
@@ -203,8 +207,20 @@ func newPeer(c command) (*peer, error) {
 		if candidate == nil || p.closed.Load() {
 			return
 		}
-		p.ordinary.Add(1)
-		emit(map[string]any{"event": "candidate", "id": p.id, "candidate": candidate.ToJSON(), "source": "ordinary"})
+		publish := func() {
+			if p.closed.Load() || p.pc.ICEConnectionState() == webrtc.ICEConnectionStateConnected || p.pc.ICEConnectionState() == webrtc.ICEConnectionStateCompleted {
+				return
+			}
+			p.ordinary.Add(1)
+			emit(map[string]any{"event": "candidate", "id": p.id, "candidate": candidate.ToJSON(), "source": "ordinary"})
+		}
+		if candidate.Protocol == webrtc.ICEProtocolTCP {
+			if candidate.TCPType == "passive" {
+				time.AfterFunc(1200*time.Millisecond, publish)
+			}
+			return
+		}
+		publish()
 	})
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		if !p.closed.Load() {
@@ -337,7 +353,6 @@ func (p *peer) writeMedia(c command) error {
 	if track == nil || packetizer == nil {
 		return errors.New("track-unavailable")
 	}
-	// Both streams use the same capture epoch; never reset audio/video independently.
 	timestamp := uint32((c.PTS/1000000)*rate + (c.PTS%1000000)*rate/1000000)
 	for _, packet := range packetizer.Packetize(bytes, 0) {
 		packet.Timestamp = timestamp
@@ -388,8 +403,12 @@ func (p *peer) survey() {
 			if p.closed.Load() || ctx.Err() != nil {
 				return
 			}
-			observations[item.socketID] = append(observations[item.socketID], item)
 			p.observations.Add(1)
+			samples := observations[item.socketID]
+			if slices.ContainsFunc(samples, func(prev observation) bool { return prev.port == item.port && prev.address == item.address }) {
+				continue
+			}
+			observations[item.socketID] = append(samples, item)
 			p.emitMapped(item, mid, fragment, fmt.Sprintf("rcns%d", item.source), "observed")
 		}
 		for _, samples := range observations {
@@ -435,6 +454,24 @@ func (p *peer) emitMapped(value observation, mid, fragment, foundation, source s
 	emit(map[string]any{"event": "candidate", "id": p.id, "candidate": candidate, "source": source})
 }
 
+func (p *peer) checkInitialPairs() {
+	if p.closed.Load() || p.pc.ICEConnectionState() != webrtc.ICEConnectionStateChecking {
+		return
+	}
+	failed := false
+	for _, stat := range p.pc.GetStats() {
+		if pair, ok := stat.(webrtc.ICECandidatePairStats); ok {
+			if pair.State != webrtc.StatsICECandidatePairStateFailed {
+				return
+			}
+			failed = true
+		}
+	}
+	if failed && !p.closed.Load() && p.pc.ICEConnectionState() == webrtc.ICEConnectionStateChecking {
+		failure(p.id, "ice-checks-exhausted")
+	}
+}
+
 func (p *peer) stats() {
 	value := map[string]any{"event": "stats", "id": p.id, "state": p.pc.ConnectionState().String(), "elapsedMs": time.Since(p.started).Milliseconds(),
 		"ordinary": p.ordinary.Load(), "predicted": p.predicted.Load(), "observations": p.observations.Load(),
@@ -443,8 +480,6 @@ func (p *peer) stats() {
 	if p.budget != nil {
 		value["availableBitrate"] = p.budget()
 	}
-	// Poll the active path directly. A full report enumerates all ICE pairs,
-	// RTP streams and certificates for every viewer on the helper command loop.
 	if sctp := p.pc.SCTP(); sctp != nil && sctp.Transport() != nil {
 		transport := sctp.Transport().ICETransport()
 		if pair, err := transport.GetSelectedCandidatePair(); err == nil && pair != nil {
@@ -492,20 +527,19 @@ func handle(c command) error {
 		return nil
 	}
 	if c.Cmd == "create" {
-		p, err := newPeer(c)
+		raw, err := base64.StdEncoding.DecodeString(c.Offer)
+		if err != nil {
+			return errors.New("invalid-offer")
+		}
+		offer := string(raw)
+		p, err := newPeer(c, offer)
 		if err != nil {
 			return err
 		}
 		peers[c.ID] = p
 		var description webrtc.SessionDescription
 		if c.Offer != "" {
-			raw, e := base64.StdEncoding.DecodeString(c.Offer)
-			if e != nil {
-				p.close()
-				delete(peers, c.ID)
-				return errors.New("invalid-offer")
-			}
-			err = p.pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: string(raw)})
+			err = p.pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: offer})
 			if err == nil {
 				description, err = p.pc.CreateAnswer(nil)
 			}
@@ -520,7 +554,7 @@ func handle(c command) error {
 			delete(peers, c.ID)
 			return errors.New("negotiation-failed")
 		}
-		emit(map[string]any{"event": description.Type.String(), "id": c.ID, "sdp": base64.StdEncoding.EncodeToString([]byte(p.pc.LocalDescription().SDP))})
+		emit(map[string]any{"event": description.Type.String(), "id": c.ID, "sdp": base64.StdEncoding.EncodeToString([]byte(description.SDP))})
 		p.survey()
 		return nil
 	}
@@ -548,6 +582,7 @@ func handle(c command) error {
 		if p.pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: string(raw)}) != nil {
 			return errors.New("answer-rejected")
 		}
+		time.AfterFunc(5*time.Second, p.checkInitialPairs)
 	case "local-candidate":
 		if p.bridge == nil {
 			return errors.New("bridge-unavailable")

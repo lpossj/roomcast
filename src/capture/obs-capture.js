@@ -58,9 +58,6 @@ export async function startObsFixedFpsCapture({ sourceType = 'monitor', sourceId
         if (!videoTrack) return;
         videoTrack.roomcastBackendEndedReason = backendEndedReason;
         cleanup();
-        // MediaStreamTrack.stop() does not fire ended. Dispatch it so the
-        // existing Roomcast share lifecycle tears down P2P/VDO sessions and
-        // releases the room share claim without touching the control room.
         videoTrack.dispatchEvent(new Event('ended'));
       });
     }
@@ -88,8 +85,6 @@ export async function startObsFixedFpsCapture({ sourceType = 'monitor', sourceId
       },
     };
     capturePhase = 'obs-camera';
-    // OBS outputActive and device enumeration do not guarantee that Chromium
-    // can open the driver yet. Retry only device-start failures, sequentially.
     for (let attempt = 1; attempt <= 3; attempt++) {
       if (backendEndedReason) throw new Error(backendEndedReason);
       try {
@@ -143,7 +138,6 @@ export async function startObsFixedFpsCapture({ sourceType = 'monitor', sourceId
     if (error?.obsPhase !== 'obs-camera') recordFailure(capturePhase, error?.cause || error);
     diagnosticPhase = error?.code === 'OBS_CAPTURE_CANCELLED' ? 'cancelled' : 'failed';
     cleanup();
-    // A subsequent click must not race the failed session's asynchronous stop.
     await stopBackend();
     throw error;
   }

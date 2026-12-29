@@ -1,5 +1,3 @@
-// Native desktop capture can suppress unchanged frames. Canvas capture needs
-// both a frame request and a paint, so keep them together on every cadence tick.
 export async function createNativeFrameStream(source, { width, height, fps, compatibilityCanvas = false }) {
   const sourceTrack = source.getVideoTracks()[0];
   const video = document.createElement('video');
@@ -39,8 +37,6 @@ export async function createNativeFrameStream(source, { width, height, fps, comp
     }
     if (sourceTrack.readyState === 'ended') throw new Error('屏幕采集已经结束。');
     const canvas = document.createElement('canvas');
-    // Paint only the pixels the viewer requested. Repeating a full 4K canvas
-    // for a 1080p share wastes capture/encoding work before RTP downsizes it.
     const requestedWidth = Math.max(2, Number(width) || video.videoWidth);
     const requestedHeight = Math.max(2, Number(height) || video.videoHeight);
     const scale = Math.max(1, video.videoWidth / requestedWidth, video.videoHeight / requestedHeight);
@@ -59,7 +55,6 @@ export async function createNativeFrameStream(source, { width, height, fps, comp
       if (stopped) return;
       if (reason) track.roomcastBackendEndedReason = reason;
       stop();
-      // stop() does not emit ended: forward it to the existing share lifecycle.
       track.dispatchEvent(new Event('ended'));
     };
     sourceTrack.addEventListener('ended', () => endOutput(), { once: true });
@@ -79,7 +74,6 @@ export async function createNativeFrameStream(source, { width, height, fps, comp
       }
       nextFrameAt += period;
       const now = performance.now();
-      // Resume at the current cadence after a stall; never burst stale frames.
       if (nextFrameAt < now - period) nextFrameAt = now + period;
       timer = setTimeout(tick, Math.max(0, nextFrameAt - now));
     };

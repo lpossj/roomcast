@@ -3,7 +3,6 @@ const { createHash, hkdfSync, randomInt } = require('node:crypto');
 const PORTS = Object.freeze({ min: 50000, max: 50255 });
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 const LEASE = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-// Public discovery nodes; users never share a global Roomcast network password.
 const PEERS = Object.freeze(['tcp://easytier.weiai.org.cn:11010', 'tcp://225284.xyz:11010']);
 
 function campusRequest(value) {
@@ -50,7 +49,6 @@ network_name = "${value.network}"
 network_secret = "${value.secret}"
 [flags]
 dev_name = "${value.device}"
-# Prefer datagrams for real-time media; direct-connect still falls back to TCP.
 default_protocol = "udp"
 enable_encryption = true
 encryption_algorithm = "aes-256-gcm"

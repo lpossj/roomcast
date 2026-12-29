@@ -10,11 +10,9 @@ export function markControlFailure(pc, reason = 'failed') { attached.get(pc)?.fa
 export function setEnhancedIceRemote(pc, value) { attached.get(pc)?.remote(value); }
 export function observeEnhancedIceMedia(pc, report) { attached.get(pc)?.media(report); }
 export async function refreshEnhancedIceDiagnostics() {
-  // Export on demand; no new background polling or retry owner.
   await Promise.allSettled([...live].map(entry => entry.sample()));
 }
 
-// Attach before PeerJS's async SDP operations. Ordinary events are not intercepted.
 export function enableEnhancedIce(pc, { role = 'unknown', channel = null, scope = 'room-control', joinAttemptId } = {}) {
   if (!pc || attached.has(pc) || pc.roomcastCampus || pc.signalingState === 'closed') return false;
   const config = pc.getConfiguration();
@@ -103,7 +101,6 @@ export function enableEnhancedIce(pc, { role = 'unknown', channel = null, scope 
   const close = pc.close;
   pc.close = function (...args) {
     if (!closed) {
-      // PeerJS may close inside its earlier ICE listener before ours runs.
       summary.state = pc.iceConnectionState;
       summary.connectionState = pc.connectionState;
       summary.dtlsState = pc.sctp?.transport?.state || summary.dtlsState;
@@ -124,12 +121,10 @@ export function enableEnhancedIce(pc, { role = 'unknown', channel = null, scope 
       delete pc.roomcastIceCandidateResult;
     }
     const result = close.apply(this, args);
-    // Preserve the final selected-pair evidence after a failed/recovered attempt.
     summary.state = summary.connectionState = 'closed';
     record();
     return result;
   };
-  // Count the native result only, not queued or cancelled candidates.
   pc.roomcastIceCandidateResult = (candidate, accepted) => {
     if (!active() || !candidate?.candidate) return;
     const fragment = candidate.usernameFragment || /\bufrag\s+(\S+)/.exec(candidate.candidate)?.[1];
@@ -205,7 +200,7 @@ export function enableEnhancedIce(pc, { role = 'unknown', channel = null, scope 
       summary.dtlsState = transport?.dtlsState || pc.sctp?.transport?.state || '';
       readMedia(report);
       record();
-    } catch { /* Stats unavailability never changes transport state. */ }
+    } catch {}
   }
   function onState() {
     summary.state = pc.iceConnectionState;

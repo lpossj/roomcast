@@ -28,7 +28,6 @@ const tokenHash = value => createHash('sha256').update(String(value)).digest('he
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const fail = (error) => ({ ok: false, error });
 
-// Array.sort is stable, so equal timestamps retain admission order.
 const successorOrder = (left, right) => Number(right.role === 'admin') - Number(left.role === 'admin')
   || left.joinedAt - right.joinedAt;
 
@@ -240,9 +239,6 @@ function cleanIceServers(value) {
   });
 }
 
-/**
- * In-memory rooms.
- */
 export function attachRooms(io, {
   createKey = '',
   getIceServers = () => [],
@@ -522,8 +518,6 @@ export function attachRooms(io, {
   function broadcast(room) {
     if (closed) return;
     room.revision = (room.revision || 0) + 1;
-    // Direct socket delivery avoids waiting
-    // for an asynchronous adapter join.
     const state = snapshot(room);
 
     for (
@@ -731,8 +725,6 @@ export function attachRooms(io, {
       && member.role !== 'owner' && departure === 'disconnect'
       && !socket.data.kicked && room.migrationDeadline > performance.now()
       && [...(room.migrationTickets?.values() || [])].includes(member.id)) {
-      // A successful join reply can be lost with its data channel. Keep the
-      // identity/ticket for this bounded recovery window so a retry can rebind.
       readers.delete(member.readToken);
       member.readToken = '';
       member.socket = null;
@@ -767,7 +759,6 @@ export function attachRooms(io, {
     if (departure === 'disconnect' && !socket.data.kicked && member.role !== 'owner' && (issued || retry)) {
       const now = performance.now();
       const saved = { ...member, socket: null, readToken: '', sharing: false };
-      // These hashes belong only to this live room, outside its roster and exported snapshots.
       room.detachedTickets ||= new Map();
       if (issued) room.detachedTickets.set(tokenHash(issued), { member: saved, deadline: now + MIGRATION_TIMEOUT_MS });
       if (retry && retry.deadline > now) {
@@ -775,8 +766,6 @@ export function attachRooms(io, {
       }
     }
 
-    // Explicit departures need immediate notification
-    // for audio peer teardown.
     for (
       const remaining
       of room.members.values()
@@ -816,8 +805,6 @@ export function attachRooms(io, {
           ].filter(candidate => candidate.socket?.connected)
             .sort(successorOrder)[0];
 
-        // The room service is still alive; losing its owner socket must not
-        // terminate other members or their healthy media connections.
         room.migrationExporting = false;
         delete room.migrationExportRevision;
 
@@ -1013,8 +1000,6 @@ export function attachRooms(io, {
     const limits =
       new Map();
 
-    // Legacy PR clients have no stroke identifier. Keep only one transient
-    // stroke per shared screen, without adding anything to room history.
     const legacyLaserStrokes = new Map();
 
     const ip =
@@ -1089,8 +1074,6 @@ export function attachRooms(io, {
           payload,
           ack,
         ) => {
-          // Socket.IO emits no payload
-          // for some controls.
           if (
             typeof payload
             === 'function'
@@ -1325,7 +1308,6 @@ export function attachRooms(io, {
           viewers:
             new Map(),
 
-
           iceServers:
             cleanIceServers(
               payload.iceServers,
@@ -1484,8 +1466,6 @@ export function attachRooms(io, {
       },
     );
 
-    // Background recovery snapshots never freeze the live room or allocate a
-    // standby room. Only the local coordinator receives the plaintext tickets.
     event('room:recovery-export', () => {
       const { room, member } = current(socket);
       if (!isTrustedLocalSocket(socket) || member.role !== 'owner') {
@@ -1531,7 +1511,6 @@ export function attachRooms(io, {
         nextMessageSeq: room.nextMessageSeq, iceServers: room.iceServers, ttlMs: MIGRATION_TIMEOUT_MS,
       };
       let transferBytes = Buffer.byteLength(JSON.stringify(transfer), 'utf8');
-      // Avatars are optional decoration; preserve permission/member state first.
       for (const candidate of [...members].sort((left, right) => right.avatar.length - left.avatar.length)) {
         if (transferBytes <= MIGRATION_TRANSFER_MAX_BYTES) break;
         transferBytes -= candidate.avatar.length;
@@ -1789,7 +1768,6 @@ export function attachRooms(io, {
               MIGRATION_TIMEOUT_MS,
         };
 
-        // Leave room for the migration-create envelope below Socket.IO's 64 KiB limit.
         let transferBytes = Buffer.byteLength(JSON.stringify(transfer), 'utf8');
         while (transferBytes > MIGRATION_TRANSFER_MAX_BYTES) {
           if (!transfer.messages.length) throw new Error('房间迁移状态超过大小限制。');
@@ -1797,8 +1775,6 @@ export function attachRooms(io, {
           transferBytes -= Buffer.byteLength(JSON.stringify(removed), 'utf8') + (transfer.messages.length ? 1 : 0);
         }
 
-        // Once exported, acknowledge no new writes against the old snapshot.
-        // Departures and timer cleanup still advance revision and invalidate it.
         room.migrationExporting = true;
         room.migrationExportRevision = room.revision || 0;
         return { ok: true, successorId, tickets, transfer };
@@ -2187,7 +2163,6 @@ export function attachRooms(io, {
 
           viewers:
             new Map(),
-
 
           iceServers:
             cleanIceServers(
@@ -2751,8 +2726,6 @@ export function attachRooms(io, {
       }
       delete socket.data.unconfirmedResume;
       member.recoveryConfirmed = true;
-      // Confirmation means the client received its join reply. A later exit is
-      // an ordinary departure; the previous generation's ticket is retired.
       for (const [hash, id] of room.migrationTickets || []) {
         if (id === member.id) room.migrationTickets.delete(hash);
       }
@@ -2879,8 +2852,6 @@ export function attachRooms(io, {
       },
     );
 
-    // Transient coordinates use the existing authenticated room control plane.
-    // No laser payloads are stored in room history or mixed into video frames.
     event('laser:global-permission', payload => {
       const { room, member } = current(socket);
       if (!['owner', 'admin'].includes(member.role)) throw new Error('只有房主和管理员可以控制全局激光笔。');
@@ -2929,7 +2900,6 @@ export function attachRooms(io, {
         let legacy = legacyLaserStrokes.get(ownerId);
         if (!legacy || legacy.roomId !== room.id || legacy.memberId !== member.id || legacy.startedAt !== stream.startedAt) {
           legacy = { roomId: room.id, memberId: member.id, startedAt: stream.startedAt, strokeId: randomUUID(), seq: 0 };
-          // A socket can leave and join rooms; retain only current screens.
           for (const [id, previous] of legacyLaserStrokes) {
             if (previous.roomId !== room.id || !room.streams.has(id)) legacyLaserStrokes.delete(id);
           }
@@ -2950,8 +2920,6 @@ export function attachRooms(io, {
       for (const id of recipients) {
         const recipient = room.members.get(id)?.socket;
         if (id !== member.id && recipient) {
-          // A late laser trail has no value. Socket.IO may drop it while its
-          // transport is busy; reliable control and media signals stay intact.
           (recipient.volatile || recipient).emit('laser:stroke', packet);
         }
       }
@@ -3079,7 +3047,6 @@ export function attachRooms(io, {
         if (target.socket) target.socket.data.kicked = true;
         forgetRecoveryMember(room, target.id);
 
-        // Notify only the coordinator; secrets remain outside the room service.
         [...room.members.values()].find(item => item.role === 'owner')?.socket?.emit('room:credential-revoke', { memberId: target.id });
 
         target.socket?.emit(
@@ -3875,7 +3842,6 @@ export function attachRooms(io, {
       return { ok: true };
     }, { max: 30, windowMs: 10_000 });
 
-    // Separate from screen signaling: room voice never registers a screen viewer.
     event('voice:signal', payload => {
       const { room, member } = current(socket);
       const target = room.members.get(payload.to);
@@ -3950,6 +3916,7 @@ export function attachRooms(io, {
             'vdo-descriptor',
             'vdo-error',
             'frame-check',
+            'answer-received',
             'frame-status',
           ].includes(
             payload.kind,
@@ -3973,6 +3940,7 @@ export function attachRooms(io, {
             'cancel',
             'vdo-request',
             'frame-check',
+            'answer-received',
           ].includes(
             payload.kind,
           )
@@ -4000,7 +3968,7 @@ export function attachRooms(io, {
           );
         }
 
-        if (payload.kind === 'frame-check' || payload.kind === 'frame-status') {
+        if (payload.kind === 'frame-check' || payload.kind === 'frame-status' || payload.kind === 'answer-received') {
           const self = socket.data.memberId || socket.id;
           const publisher = viewerSide ? payload.to : self;
           const viewer = viewerSide ? self : payload.to;
@@ -4305,7 +4273,6 @@ export function attachRooms(io, {
         };
       },
       {
-        // Each watched share sends its own heartbeat through this socket.
         max: 12 * (MAX_MEMBERS - 1),
         windowMs: 60_000,
       },
@@ -4621,7 +4588,6 @@ export function attachRooms(io, {
     connect,
   );
 
-
   return {
     rooms,
 
@@ -4715,8 +4681,6 @@ export function attachRooms(io, {
         removeMember(
           socket,
         );
-        // Run each socket's private upload/batch cleanup without publishing
-        // departures from a coordinator that is shutting down as a whole.
         try { socket.disconnect(true); } catch { }
       }
 

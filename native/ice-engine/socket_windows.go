@@ -11,13 +11,12 @@ import (
 	"time"
 
 	"github.com/pion/ice/v4"
+	"github.com/pion/transport/v5"
 	"github.com/pion/transport/v5/stdnet"
 	"github.com/pion/webrtc/v4"
 	"golang.org/x/sys/windows"
 )
 
-// Do not infer a physical interface from its name, MAC address or address
-// range. NDIS reports the hardware bit for Wi-Fi, Ethernet and mobile NICs.
 func hardwareInterface(iface net.Interface) bool {
 	if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 		return false
@@ -30,12 +29,13 @@ func hardwareInterface(iface net.Interface) bool {
 func physicalListenConfig(ip net.IP, index int) net.ListenConfig {
 	level, value := windows.IPPROTO_IPV6, index
 	if ip.To4() != nil {
-		// Winsock expects the IPv4 interface index in network byte order;
-		// its IPv6 counterpart takes the index in host byte order.
 		level, value = windows.IPPROTO_IP, int(bits.ReverseBytes32(uint32(index)))
 	}
-	const unicastInterface = 31 // IP_UNICAST_IF / IPV6_UNICAST_IF
+	const unicastInterface = 31
 	return net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
+		if index <= 0 {
+			return net.ErrClosed
+		}
 		var optionErr error
 		err := raw.Control(func(fd uintptr) {
 			optionErr = windows.SetsockoptInt(windows.Handle(fd), level, unicastInterface, value)
@@ -45,6 +45,16 @@ func physicalListenConfig(ip net.IP, index int) net.ListenConfig {
 		}
 		return optionErr
 	}}
+}
+
+type physicalNet struct {
+	transport.Net
+	addresses map[string]int
+}
+
+func (n *physicalNet) BindActiveTCP(dialer *net.Dialer) {
+	ip := dialer.LocalAddr.(*net.TCPAddr).IP
+	dialer.Control = physicalListenConfig(ip, n.addresses[ip.String()]).Control
 }
 
 func prepareSystemSocket(servers []webrtc.ICEServer) (*preparedSocket, error) {
@@ -117,5 +127,6 @@ func prepareSystemSocket(servers []webrtc.ICEServer) (*preparedSocket, error) {
 		}
 		return listeners
 	}
-	return &preparedSocket{UDPMux: ice.NewMultiUDPMuxDefault(muxes...), listenPhysicalTCP: listenTCP, network: network, cancel: cancel, observations: results}, nil
+	return &preparedSocket{UDPMux: ice.NewMultiUDPMuxDefault(muxes...), listenPhysicalTCP: listenTCP,
+		physicalIPs: addresses, network: &physicalNet{network, addresses}, cancel: cancel, observations: results}, nil
 }

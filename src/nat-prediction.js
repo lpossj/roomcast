@@ -1,7 +1,3 @@
-// Bounded srflx prediction adapted from Piik (MIT), commit 03b1d73ddf6e965ace34bf1e8b91d1db84529fe9.
-// Copyright (c) 2026 TNTcraft and Piik contributors. See electron/PIIK-NAT-LICENSE.txt.
-// This module only proposes extra candidates; the caller forwards ordinary ICE immediately.
-
 export const MAX_NAT_PREDICTION_CANDIDATES = 8;
 
 export function isPredictedCandidate(value) {
@@ -16,7 +12,6 @@ function normalizeStunUrl(value) {
     const parsed = new URL(`http://${authority}`);
     if (!parsed.hostname || parsed.username || parsed.password
       || parsed.pathname !== '/' || parsed.search || parsed.hash) return null;
-    // URL removes an explicit :80; preserve it rather than treating it as 3478.
     const explicitPort = /:(\d+)$/.exec(authority)?.[1];
     const port = explicitPort === undefined ? 3478 : Number(explicitPort);
     if (port < 1 || port > 65535) return null;
@@ -38,8 +33,6 @@ function observationOf(candidate, fields, fragment) {
     || fields[2].toLowerCase() !== 'udp' || extension(fields, 'typ').toLowerCase() !== 'srflx') return null;
   const port = Number(fields[5]);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
-  // Hidden raddr/rport retain Piik's bounded browser hypothesis. Distinct known
-  // bases, components, public addresses and media sections never share evidence.
   const key = JSON.stringify([
     fragment, candidate.sdpMid ?? null, candidate.sdpMLineIndex ?? null,
     fields[1], extension(fields, 'raddr'), extension(fields, 'rport'), fields[4],
@@ -75,8 +68,6 @@ function predictionsFor(observations) {
 }
 
 export function createNatPrediction({ iceServers = [] } = {}) {
-  // Roomcast supplies its existing three STUN services. TURN entries are ignored
-  // and their credentials/configuration are never copied or modified here.
   const urls = new Set(iceServers.flatMap(server => {
     const entries = Array.isArray(server?.urls) ? server.urls : [server?.urls];
     return entries.map(normalizeStunUrl).filter(Boolean);
@@ -94,7 +85,6 @@ export function createNatPrediction({ iceServers = [] } = {}) {
   let epoch = 0;
 
   return {
-    // A queued event may be dispatched only while this token is still current.
     get epoch() { return epoch; },
     snapshot() {
       return { configuredSources: urls.size, validSources: sourcesSeen.size,
@@ -131,13 +121,11 @@ export function createNatPrediction({ iceServers = [] } = {}) {
       if (emitted) return [];
       const observation = observationOf(candidate, fields, fragment);
       if (!observation) return [];
-      // Read url before toJSON(): browser candidate init deliberately omits it.
       const url = normalizeStunUrl(candidate.url);
       if (!url) { sourceMissing++; return []; }
       if (!urls.has(url)) { sourceRejected++; return []; }
       const sources = groups.get(observation.key) || new Map();
       if (sources.has(url)) { duplicates++; return []; }
-      // Observations stay bounded even when an interface emits many bases.
       if (!groups.has(observation.key) && groups.size >= 32) return [];
       sources.set(url, observation);
       sourcesSeen.add(url);

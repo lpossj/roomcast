@@ -1,7 +1,6 @@
 import { openNativeControl } from './transports/native-room-control.js';
 import { campusRequestProof, prepareCampusConnection } from './campus-session.js';
-import { enableControlNatPrediction, markControlAuthenticated, markControlFailure } from './control-nat-prediction.js';
-import { setEnhancedIceRemote } from './enhanced-ice.js';
+import { enableEnhancedIce, markControlAuthenticated, markControlFailure, setEnhancedIceRemote } from './enhanced-ice.js';
 import { createJoinTrace, recordFailure } from './lifecycle-diagnostics.js';
 import { localNetworkCapabilities } from './network-capabilities.js';
 import { createPeerAuthProof, PEER_AUTH_PROTOCOL, PEER_AUTH_TOTAL_TIMEOUT_MS, randomPeerAuthNonce, verifyPeerAuthProof } from './p2p-auth.js';
@@ -38,8 +37,6 @@ async function registerGuest(room, purpose, trace, signal) {
   }
 }
 
-// Reconnection keeps its original budget and membership ticket. A room reply is
-// recorded only when it arrives on the wire, never when local cleanup settles an RPC.
 export async function joinGuestRoom(room, purpose, credentials, recoveryDeadline) {
   room.assertOpen();
   room.guestJoinController.abort(new DOMException('操作已取消', 'AbortError'));
@@ -81,8 +78,6 @@ export async function joinGuestRoom(room, purpose, credentials, recoveryDeadline
   }
 }
 
-// A desktop host can answer a signed offer from either a browser or a native
-// guest. Leave ordinary ICE running; only the first open channel authenticates.
 async function connectToNativeHost(room, trace, signal, recoveryDeadline) {
   const controllers = { ordinary: new AbortController(), native: new AbortController() };
   const cancelAttempts = () => {
@@ -135,8 +130,6 @@ async function connectToNativeHost(room, trace, signal, recoveryDeadline) {
     const [ordinaryError, nativeError] = errors.errors;
     if (recoveryDeadline !== undefined && selected === 'ordinary' && ordinaryError.closedBeforeProof
       && ordinaryError.campusSkipReason !== 'auth-started') {
-      // Opening the ordinary channel cancelled its competitor. If it closed
-      // before the challenge, the remaining time still belongs to this join.
       const remaining = Math.ceil(recoveryDeadline - performance.now());
       if (remaining > 0) {
         trace.mark('fallback', 'started', 'native');
@@ -243,7 +236,6 @@ function watchAdmittedControl(room, remote, signal) {
       probe = attempt;
       void room.request('room:ping', {}, {
         signal: attempt.signal,
-        // Only a reply on this admitted channel renews the grace period.
         reply: result => {
           if (!attempt.signal.aborted && typeof result?.ok === 'boolean') lastReachable = performance.now();
         },
@@ -258,12 +250,10 @@ function watchAdmittedControl(room, remote, signal) {
   pc.addEventListener('connectionstatechange', inspect);
   remote.on('close', stop);
   signal.addEventListener('abort', stop, { once: true });
-  // A recovery join installs the observers before its caller completes the handover.
   if (room.migrating) timer = setTimeout(tick, 0);
   else inspect();
 }
 
-// The established connection retains no listeners or nonce from the handshake.
 function bindAuthenticatedRoom(room, remote, signal) {
   remote.on('data', data => {
     if (signal.aborted || room.remote !== remote || !data || typeof data !== 'object') return;
@@ -287,7 +277,7 @@ async function connectAttempt(room, route, timeout, trace, signal, claim, handsh
       peer.connect('roomcast-v1-' + room.roomId, { reliable: true, serialization: 'binary', metadata });
     if (!claim) room.remote = remote;
     if (campus) void prepareCampusConnection(room, remote.peerConnection);
-    else if (route === 'ordinary') enableControlNatPrediction(remote.peerConnection, { role: 'guest', channel: remote.dataChannel, joinAttemptId: trace.id });
+    else if (route === 'ordinary') enableEnhancedIce(remote.peerConnection, { role: 'guest', channel: remote.dataChannel, joinAttemptId: trace.id });
   } catch (error) {
     trace.mark('control', signal.aborted ? 'cancelled' : 'failed', route, error.type || 'setup');
     if (remote) {
@@ -317,7 +307,7 @@ async function connectAttempt(room, route, timeout, trace, signal, claim, handsh
       ? '房间连接协商失败' + (step ? '（' + step + '）' : '') + '，请重新加入。'
       : cause?.message || cause?.type || '房间连接已关闭', { cause });
     if (cause?.type) error.type = cause.type;
-    if (cause?.closedBeforeProof) error.closedBeforeProof = route;
+    if (cause?.closedBeforeProof || (route === 'native' && cause?.iceExhausted && !awaitingAuthentication)) error.closedBeforeProof = route;
     rejectAuth(error);
   };
   const ended = () => {
@@ -329,7 +319,6 @@ async function connectAttempt(room, route, timeout, trace, signal, claim, handsh
     const pc = error?.roomcastPeerConnection;
     if (error?.type === 'webrtc' && pc) {
       if (pc !== remote.peerConnection || (pc.signalingState === 'closed' && error.roomcastOperation !== 'prepareCampus')) return;
-      // One rejected candidate is not a definitive ICE failure.
       if (error.roomcastOperation === 'addIceCandidate') return;
     }
     failed(error);
@@ -411,7 +400,6 @@ async function connectAttempt(room, route, timeout, trace, signal, claim, handsh
     else if (challenge || authenticated) skip = 'auth-started';
     else if (signalingErrors.has(type)) skip = type;
     error.nativeRetryable = !skip && !awaitingAuthentication;
-    // EasyTier has a separate preparation cost during room recovery.
     if (!skip && timeout && error.type !== 'webrtc') skip = 'recovery-budget';
     error.campusRetryable = !skip;
     error.campusSkipReason = skip;

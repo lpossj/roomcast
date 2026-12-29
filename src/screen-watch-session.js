@@ -11,15 +11,14 @@ import { recordP2pNetworkStats } from './p2p-video-policy.js';
 import { adaptivePlayoutTarget, MIN_PLAYOUT_BUFFER_MS } from './playout.js';
 import { NativeScreenConnection } from './transports/native-screen-connection.js';
 import { nativeAvailable } from './transports/native-endpoint.js';
-import { createVdoScreenViewer } from './transports/vdo-screen-viewer.js';
+import { openVdoScreen } from './transports/vdo-screen-viewer.js';
 import { screenReceiveCodecs } from './video-codec-policy.js';
 
 const routeNames = { p2p: 'P2P', vdo: 'VDO', campus: 'EasyTier', native: '原生直连', turn: 'TURN' };
 const stageNames = { local: '本机备用组件准备', answer: '共享者响应', ice: '媒体连接', frame: '首帧画面' };
 const isDirectRoute = route => route === 'p2p' || route === 'vdo';
+const playbackRoute = ({ route, pc }) => pc instanceof NativeScreenConnection ? routeNames.native : routeNames[route];
 
-// One viewer watching one publication. Replacing its routes preserves the
-// viewing registration and its recovery budget until the viewer leaves.
 export function createScreenWatchSession({
   publisherId, startedAt, transport, iceServers, reportViewing, prepareNetwork,
   createFrameProbe, presentStream, onStatus, onMetrics,
@@ -104,7 +103,7 @@ export function createScreenWatchSession({
       onMetrics(null);
       onStatus('connecting');
       const previous = generation;
-      try { await prepareNetwork?.(); } catch { /* Permission preparation is best effort. */ }
+      try { await prepareNetwork?.(); } catch {}
       if (closed || previous !== generation) return;
       recovery.iceRestartUsed = false;
       recovery.rebuildUsed = false;
@@ -129,8 +128,6 @@ export function createScreenWatchSession({
   };
 }
 
-// Each race owns its connections, timers and pending answers. Async completions
-// keep their original attempt even after the session starts another race.
 function createViewingRoutes({
   publisherId, startedAt, transport, iceServers, recovery, createFrameProbe, presentStream, onStatus, onMetrics,
   rebuild, tryOtherDirectRoute, preferControlRoute, markPreferred, retryDirect, manualReconnect,
@@ -159,8 +156,6 @@ function createViewingRoutes({
   }
 
   function applyReceiverLatency(attempt) {
-    // The native receiver reports the local Chromium/Go leg. Its jitter and
-    // loss cannot set the network playout budget for the synchronized A/V pair.
     if (attempt.route === 'native') return;
     for (const receiver of attempt.receivers) {
       try {
@@ -193,7 +188,7 @@ function createViewingRoutes({
         lastTimestamp = video.timestamp;
         if (!progress || video.id !== progress.id || frames !== progress.frames) {
           const advanced = video.id === progress?.id ? frames > progress.frames : frames > 0;
-          progress = { id: video.id, frames, at: now, statsAt: video.timestamp };
+          progress = { id: video.id, frames, at: now, statsAt: video.timestamp, bytes: video.bytesReceived };
           evidence = null;
           nextProbeAt = 0;
           if (stalled && advanced) {
@@ -203,11 +198,23 @@ function createViewingRoutes({
           return;
         }
       }
-      if (!progress?.frames || stalled || now - progress.at < MEDIA_DISCONNECT_GRACE_MS
-        || attempt.restarting || attempt.pc?.connectionState !== 'connected') return;
+      if (!progress?.frames || stalled || attempt.restarting || attempt.pc?.connectionState !== 'connected') return;
 
-      // Compare measurements taken *during* the quiet interval. A static
-      // screen and a lost stream can both have zero decoded frames and bytes.
+      // Partial RTP can keep a healthy connection open while the decoder waits
+      // for a reference frame. Idle desktops do not advance the byte counter.
+      const idleMs = now - progress.at;
+      if ((attempt.route === 'p2p' || attempt.route === 'native') && video && video.id === progress.id && video.bytesReceived > progress.bytes
+        && idleMs >= 900 && attempt.resource && transport.checkScreenFrames) {
+        progress.bytes = video.bytesReceived;
+        if (progress.repairAt == null && !probing) {
+          progress.repairAt = now;
+          probing = true;
+          void transport.checkScreenFrames(publisherId, attempt.resource, attempt.controller.signal, true)
+            .catch(() => {}).finally(() => { probing = false; });
+        } else if (now - progress.repairAt >= 3000 && !probing && rebuild()) return;
+      }
+      if (idleMs < MEDIA_DISCONNECT_GRACE_MS) return;
+
       const remote = video?.remoteId && report.get(video.remoteId);
       const sent = remote?.type === 'remote-outbound-rtp' && remote.timestamp >= progress.statsAt + MEDIA_DISCONNECT_GRACE_MS
         ? remote.bytesSent : undefined;
@@ -256,7 +263,7 @@ function createViewingRoutes({
       if (item.kind === 'audio') audio = item;
     });
     attempt.observeFrames(video, report);
-    if (!video) return;
+    if (!video || !isAttemptOpen(attempt) || active !== attempt) return;
     if (afterRestartAnswer && attempt.restartNegotiated) {
       const baseline = attempt.restartSample;
       if (!baseline || baseline.id !== video.id) attempt.restartSample = video;
@@ -287,7 +294,7 @@ function createViewingRoutes({
       fps: video.framesPerSecond ?? (decodedFrames >= 0 ? decodedFrames * 1000 / (now - previous.at) : null),
       bitrate, lost: video.packetsLost || 0,
       codec: report.get(video.codecId)?.mimeType?.split('/')[1] || '检测中',
-      route: campusStatsRoute(report, routeNames[attempt.route]), decoder: video.decoderImplementation || '',
+      route: campusStatsRoute(report, playbackRoute(attempt)), decoder: video.decoderImplementation || '',
     });
   }
 
@@ -329,26 +336,28 @@ function createViewingRoutes({
   }
 
   function activateAttempt(attempt) {
-    if (!isAttemptOpen(attempt) || !attempt.media.getVideoTracks().length) return;
+    if (!isAttemptOpen(attempt)) return;
+    const track = attempt.media.getVideoTracks()[0];
+    if (!track || track.readyState === 'ended') return failAttempt(attempt, new Error('视频轨已结束。'));
     clearPlayback();
     active = attempt;
     finishStage(attempt, 'completed');
     clearTimeout(attempt.totalTimer);
-    const receiver = attempt.receivers.find(item => item.track === attempt.media.getVideoTracks()[0]);
+    const receiver = attempt.receivers.find(item => item.track === track);
     const onPresented = manualReconnect && receiver?.getStats ? async frame => {
       try {
         const report = await receiver.getStats();
         if (!isAttemptOpen(attempt) || active !== attempt) return;
         const video = [...report.values()].find(stat => stat.type === 'inbound-rtp' && stat.kind === 'video');
         recordReconnectPresentation(race.generation, attempt.route, frame, video);
-      } catch { /* Presentation continues when receiver statistics are unavailable. */ }
+      } catch {}
     } : undefined;
     detachStream = presentStream(attempt.media, onPresented, attempt.probe.element);
     attempt.probe.close(true);
     if (attempt.route === 'native') recordLifecycle('playback-native', 'completed');
-    const settings = attempt.media.getVideoTracks()[0].getSettings?.();
+    const settings = track.getSettings?.();
     onMetrics({ width: settings?.width || 0, height: settings?.height || 0,
-      route: attempt.route === 'campus' ? '路线检测中' : routeNames[attempt.route] });
+      route: attempt.route === 'campus' ? '路线检测中' : playbackRoute(attempt) });
     onStatus('live');
     attempt.observeFrames = watchFrameProgress(attempt);
     let sampling = false;
@@ -371,10 +380,7 @@ function createViewingRoutes({
     clearTimeout(attempt.disconnectTimer);
     attempt.controller.abort(reason);
     attempt.probe?.close();
-    if (attempt.viewer) {
-      attempt.detachViewer?.();
-      void attempt.viewer.close().catch(() => {});
-    } else if (attempt.pc) {
+    if (attempt.pc && attempt.route !== 'vdo') {
       attempt.pc.ontrack = null;
       attempt.pc.onicecandidate = null;
       attempt.pc.onconnectionstatechange = null;
@@ -429,7 +435,9 @@ function createViewingRoutes({
       startRoute('turn', servers);
     } else {
       onMetrics(null);
-      onStatus('failed', 'P2P 与 VDO 直连均未建立可播放画面；TURN 未启用或不可用。');
+      onStatus('failed', window.roomcast?.physicalDirect
+        ? '无法与共享者直连，请检查双方网络后重连。'
+        : 'P2P 与 VDO 直连均未建立可播放画面；TURN 未启用或不可用。');
     }
   }
 
@@ -441,13 +449,12 @@ function createViewingRoutes({
     const publication = currentPublication();
     if (!publication) return;
     if (publication.nativeCapable && nativeAvailable() && !attempts.has('native')) {
-      onStatus('connecting', '正在尝试桌面原生直连…');
+      onStatus('connecting', window.roomcast?.physicalDirect ? '正在重新直连…' : '正在尝试桌面原生直连…');
       recordLifecycle('playback-native', 'started');
       startRoute('native', []);
       return;
     }
     if (transport.canUseCampus?.()) {
-      // Older hosts and publishers can omit this field.
       if (publication.campusCapable !== false) {
         onStatus('connecting', message);
         startRoute('campus', []);
@@ -461,15 +468,11 @@ function createViewingRoutes({
   function failAttempt(attempt, failure) {
     if (!isAttemptOpen(attempt)) return;
     if (attempt.restarting) {
-      // A new failure after the restart answer belongs to the recovered
-      // transport, even if the next decoded-frame sample has not arrived.
       if (attempt.restartNegotiated) attempt.finishRestart?.(false);
       return;
     }
     const { route } = attempt;
     if (route === 'p2p' && active === attempt && !recovery.iceRestartUsed && attempt.pc.connectionState !== 'closed') {
-      // Decoding can start while openScreen still owns the initial answer and
-      // is draining trickled candidates. Serialize recovery behind that work.
       if (attempt.opening) {
         attempt.pendingFailure = failure;
         return;
@@ -495,11 +498,10 @@ function createViewingRoutes({
       return;
     }
 
-    const error = failure instanceof Error ? failure : new Error(String(failure || `${routeNames[route]} 连接失败。`));
-    const result = race.markFailed(route, error);
-    if (closed) return; // A failed winner may already have started a fresh race.
+    race.markFailed(route);
+    if (closed) return;
     closeAttempt(attempt, 'candidate-failed');
-    if (result.state === 'racing' && !result.selectedRoute) {
+    if (race.racing) {
       if (active === attempt) clearPlayback();
       onStatus('connecting', `${routeNames[route]} 路线中断，正在等待另一条直连路线…`);
     }
@@ -539,8 +541,6 @@ function createViewingRoutes({
     if (track.kind === 'audio') {
       attempt.audioTrack = track;
       if (track.muted) {
-        // A receive transceiver can exist with no audio source. Let video
-        // start, then join the same playing stream when audio becomes live.
         track.addEventListener('unmute', () => {
           if (attempt.audioTrack === track) receiveTrack(attempt, track);
         }, { once: true, signal: attempt.controller.signal });
@@ -569,7 +569,7 @@ function createViewingRoutes({
     const track = attempt.media.getVideoTracks()[0];
     if (!track || track.readyState === 'ended') return;
     attempt.playable = true;
-    if (isDirectRoute(attempt.route)) race.markPlayable(attempt.route, attempt);
+    if (isDirectRoute(attempt.route)) race.markPlayable(attempt);
     else activateAttempt(attempt);
   }
 
@@ -623,32 +623,19 @@ function createViewingRoutes({
   }
 
   async function connectVdo(attempt) {
-    if (window.roomcast?.physicalDirect) throw new Error('当前使用物理网卡直连。');
-    const signal = attempt.controller.signal;
+    const { signal } = attempt.controller;
     const descriptor = await transport.requestVdoScreen(publisherId, { signal });
+    const pc = await openVdoScreen(descriptor, {
+      signal,
+      onTrack: track => receiveTrack(attempt, track),
+      onFailure: error => failAttempt(attempt, error),
+    });
     if (!isAttemptOpen(attempt)) return;
-    const viewer = createVdoScreenViewer(descriptor, { label: 'Roomcast' });
-    attempt.viewer = viewer;
-    const onTrack = event => receiveTrack(attempt, event.detail?.track);
-    const onFailure = event => failAttempt(attempt, new Error(event.detail?.reason || 'VDO 备用连接失败。'));
-    const onConnection = () => connectionChanged(attempt);
-    viewer.addEventListener('track', onTrack);
-    viewer.addEventListener('connectionfailed', onFailure);
-    attempt.detachViewer = () => {
-      viewer.removeEventListener('track', onTrack);
-      viewer.removeEventListener('connectionfailed', onFailure);
-      attempt.pc?.removeEventListener('connectionstatechange', onConnection);
-    };
-    const pc = await viewer.start({ signal });
-    if (!isAttemptOpen(attempt)) {
-      await viewer.close().catch(() => {});
-      return;
-    }
     attempt.pc = pc;
-    attempt.receivers = pc.getReceivers?.() || [];
+    attempt.receivers = pc.getReceivers();
     applyReceiverLatency(attempt);
-    pc.addEventListener('connectionstatechange', onConnection);
-    onConnection();
+    pc.addEventListener('connectionstatechange', () => connectionChanged(attempt), { signal });
+    connectionChanged(attempt);
   }
 
   function startRoute(route, servers) {
@@ -673,25 +660,27 @@ function createViewingRoutes({
   }
 
   const race = createMediaRaceCoordinator({
-    timeoutMs: P2P_CONNECT_TIMEOUT_MS,
     startVdo: () => startRoute('vdo'),
-    onSelected: ({ payload }) => activateAttempt(payload),
+    onSelected(attempt) {
+      try { activateAttempt(attempt); }
+      catch (error) {
+        if (active === attempt) clearPlayback();
+        failAttempt(attempt, error);
+      }
+    },
     cleanup: (route, reason) => closeAttempt(attempts.get(route), reason),
     onExhausted() {
       if (closed) return;
       clearPlayback();
       startFallback('普通直连未建立画面，正在尝试 EasyTier…');
     },
-    onWinnerFailed({ route, routes }) {
+    onWinnerFailed(route, otherFailed) {
       if (closed || rebuild()) return;
       clearPlayback();
       const publication = currentPublication();
       if (!publication) return;
       const desktopFallback = transport.canUseCampus?.() || nativeAvailable();
-      const other = route === 'p2p' ? 'vdo' : 'p2p';
-      // A stable winner can retire a healthy competitor. Older publications
-      // keep their existing fallback order on desktop-capable viewers.
-      if (routes[other].failedAt === null && (!desktopFallback || typeof publication.campusCapable === 'boolean')) {
+      if (!otherFailed && (!desktopFallback || typeof publication.campusCapable === 'boolean')) {
         tryOtherDirectRoute(route);
         return;
       }
@@ -704,11 +693,11 @@ function createViewingRoutes({
   });
 
   async function tryControlRoute(lastCheck) {
-    if (closed || active || race.state !== 'racing') return;
+    if (closed || active || !race.racing) return;
     if (!lastCheck) preferredTimer = setTimeout(() => { void tryControlRoute(true); }, 2500);
     else controlRecheckDue = true;
     const control = transport.memberControl?.(publisherId);
-    const publication = transport.room?.streams?.find(stream => stream.memberId === publisherId && stream.startedAt === startedAt);
+    const publication = currentPublication();
     if (!publication) return;
 
     let route;
@@ -718,8 +707,6 @@ function createViewingRoutes({
         && await transport.controlUsesTurnRelay(publisherId).catch(() => false)) route = 'turn';
       if (!control.open || transport.memberControl(publisherId) !== control) return;
     } else {
-      // Guests signal through the owner. Require a direct media answer from
-      // this publisher before using either control hop as a scheduling hint.
       const owner = transport.guestCoordinator?.(publisherId);
       const direct = attempts.get('p2p');
       if (!owner || !direct?.resource || direct.closed || !transport.getTurnMediaIceServers?.().length) return;
@@ -728,8 +715,7 @@ function createViewingRoutes({
         || !['new', 'checking'].includes(direct.pc?.iceConnectionState)) return;
       route = 'turn';
     }
-    if (closed || active || race.state !== 'racing'
-      || !transport.room?.streams?.some(stream => stream.memberId === publisherId && stream.startedAt === startedAt)) return;
+    if (closed || active || !race.racing || !currentPublication()) return;
     const receiving = [...attempts.values()].some(attempt => !attempt.closed
       && (attempt.pc?.connectionState === 'connected' || attempt.media?.getVideoTracks().some(track => !track.muted)));
     if (receiving) return;
@@ -748,14 +734,14 @@ function createViewingRoutes({
   return {
     start(failedRoute) {
       race.start();
+      if (window.roomcast?.physicalDirect) race.markFailed('vdo');
       if (failedRoute) race.markFailed(failedRoute);
       if (failedRoute !== 'p2p') startRoute('p2p', mediaIceServers(iceServers));
-      if (preferControlRoute && !failedRoute) {
+      if (preferControlRoute && !failedRoute && !window.roomcast?.physicalDirect) {
         preferredTimer = setTimeout(() => { void tryControlRoute(false); }, 1500);
       }
     },
     needsVdoCredentials() {
-      // A closed VDO attempt can still need the replacement credential.
       return !closed && !attempts.has('native') && !attempts.has('campus') && !attempts.has('turn') && active?.route !== 'p2p' && attempts.has('vdo');
     },
     close(reason) {

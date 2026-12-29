@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/pion/ice/v4"
@@ -12,12 +13,11 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-// The network and its mux move together from preparation into one session.
-// A virtual network can supply its own interfaces, UDP binding and resolver.
 type preparedSocket struct {
 	ice.UDPMux
 	tcp               ice.TCPMux
 	listenPhysicalTCP func() ice.TCPMux
+	physicalIPs       map[string]int
 	network           transport.Net
 	observations      <-chan observation
 	cancel            context.CancelFunc
@@ -45,6 +45,8 @@ func prepareSocket(network transport.Net, servers []webrtc.ICEServer) (*prepared
 }
 
 func observeMapped(ctx context.Context, resolve func(string, string) (*net.UDPAddr, error), mux *ice.UniversalUDPMuxDefault, basePort, socketID int, servers []webrtc.ICEServer, results chan<- observation) {
+	var probes sync.WaitGroup
+	defer probes.Wait()
 	seen := map[string]bool{}
 	for _, server := range servers {
 		for _, raw := range server.URLs {
@@ -56,29 +58,27 @@ func observeMapped(ctx context.Context, resolve func(string, string) (*net.UDPAd
 				return
 			}
 			seen[uri.String()] = true
-			target, e := resolve("udp4", net.JoinHostPort(uri.Host, strconv.Itoa(uri.Port)))
-			if e != nil || ctx.Err() != nil {
-				continue
-			}
-			deadline, _ := ctx.Deadline()
-			remaining := min(time.Until(deadline), 1500*time.Millisecond)
-			if remaining <= 0 {
-				return
-			}
-			mapped, e := mux.GetXORMappedAddr(target, remaining)
-			if e == nil && ctx.Err() == nil && mapped.IP.To4() != nil {
-				select {
-				case results <- observation{address: mapped.IP.String(), port: mapped.Port, source: len(seen) - 1, basePort: basePort, socketID: socketID}:
-				case <-ctx.Done():
+			source := len(seen) - 1
+			probes.Add(1)
+			go func() {
+				defer probes.Done()
+				target, err := resolve("udp4", net.JoinHostPort(uri.Host, strconv.Itoa(uri.Port)))
+				if err != nil || ctx.Err() != nil {
 					return
 				}
-			}
+				mapped, err := mux.GetXORMappedAddrContext(ctx, target, 1500*time.Millisecond)
+				if err != nil || mapped.IP.To4() == nil {
+					return
+				}
+				select {
+				case results <- observation{address: mapped.IP.String(), port: mapped.Port, source: source, basePort: basePort, socketID: socketID}:
+				case <-ctx.Done():
+				}
+			}()
 		}
 	}
 }
 
-// Each authenticated native negotiation owns its listener. A listener denied
-// by the OS leaves the original UDP transport available.
 func (s *preparedSocket) enableTCP() {
 	if s.listenPhysicalTCP != nil {
 		s.tcp = s.listenPhysicalTCP()
@@ -98,8 +98,6 @@ func (s *preparedSocket) Close() error {
 	return s.UDPMux.Close()
 }
 
-// Pion asks for a listener by local IP. A passive candidate must use the
-// port of the listener bound to that address, including on dual-stack hosts.
 type boundTCPMux map[string]*ice.TCPMuxDefault
 
 func (m boundTCPMux) GetConnByUfrag(ufrag string, ipv6 bool, ip net.IP) (net.PacketConn, error) {
@@ -123,8 +121,6 @@ func (m boundTCPMux) Close() error {
 	return first
 }
 
-// Chromium can bind its ICE candidate to a physical interface even for a
-// same-machine call. Accept and send bridge packets only on this machine.
 type localPacketConn struct {
 	net.PacketConn
 	addresses map[string]bool

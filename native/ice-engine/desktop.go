@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net"
+	"time"
 
 	"github.com/pion/ice/v4"
 	"github.com/pion/rtcp"
@@ -12,8 +13,6 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-// Each logical room message may contain a binary image chunk or a room snapshot.
-// SCTP is reliable and ordered. One prefix byte marks the last fragment.
 const fragmentSize = 12 * 1024
 const maxRoomMessage = 8 * 1024 * 1024
 
@@ -76,8 +75,6 @@ func (p *peer) sendControl(encoded string) error {
 	return nil
 }
 
-// The bridge only negotiates with this renderer. Encoded RTP stays in Go;
-// Chromium keeps its capture, decoder, jitter buffer and presentation clock.
 func (p *peer) bridgeMedia(c command) error {
 	socket, err := newLocalPacketConn()
 	if err != nil {
@@ -94,7 +91,7 @@ func (p *peer) bridgeMedia(c command) error {
 	if err != nil {
 		return err
 	}
-	registry, _, err := bridgeInterceptors(media, 0)
+	registry, _, err := bridgeInterceptors(media, 0, false)
 	if err != nil {
 		return err
 	}
@@ -157,8 +154,6 @@ func (p *peer) bridgeMedia(c command) error {
 			return
 		}
 		sender := senders[t.Kind()]
-		// An older publisher can choose H.264 from our VP8/H.264 receive offer.
-		// Bind the local outgoing payload type to the codec actually received.
 		if c.Receive && t.Kind() == webrtc.RTPCodecTypeVideo && t.Codec().MimeType != output.Codec().MimeType {
 			next, err := webrtc.NewTrackLocalStaticRTP(t.Codec().RTPCodecCapability, output.ID(), output.StreamID())
 			if err != nil || sender.ReplaceTrack(next) != nil {
@@ -184,8 +179,6 @@ func (p *peer) bridgeMedia(c command) error {
 			if e != nil {
 				return
 			}
-			// Only capture time belongs to the source clock. Transport feedback
-			// and other hop-specific extensions are negotiated on the next leg.
 			ready := firstPacket != nil && dest.ConnectionState() == webrtc.PeerConnectionStateConnected
 			if ready {
 				destTimeID = captureTimeID(sender.GetParameters().HeaderExtensions)
@@ -226,6 +219,9 @@ func (p *peer) bridgeMedia(c command) error {
 			emit(map[string]any{"id": p.id, "event": "state", "state": state.String()})
 		}
 		if state == webrtc.PeerConnectionStateConnected {
+			if dest == p.pc {
+				p.publishBudget()
+			}
 			if ssrc := p.sourceVideo.Load(); ssrc != 0 {
 				_ = source.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
 			}
@@ -254,29 +250,56 @@ func (p *peer) bridgeMedia(c command) error {
 		}
 		desc := local.LocalDescription()
 		if desc != nil && !p.closed.Load() {
-			emit(map[string]any{"id": p.id, "event": "local-answer", "sdp": base64.StdEncoding.EncodeToString([]byte(desc.SDP))})
+			answer := map[string]any{"id": p.id, "event": "local-answer", "sdp": base64.StdEncoding.EncodeToString([]byte(desc.SDP))}
+			if p.budget != nil && c.Video && !c.Receive {
+				answer["initialBitrate"] = p.budget()
+			}
+			emit(answer)
 		}
 	}()
 	return nil
 }
 
 func (p *peer) bridgeFeedback(sender *webrtc.RTPSender, source *webrtc.PeerConnection, kind webrtc.RTPCodecType) {
+	var lastRepair time.Time
+	missing := make(map[uint16]time.Time)
 	for {
 		reports, _, err := sender.ReadRTCP()
 		if err != nil {
 			return
 		}
 		ssrc := p.sourceVideo.Load()
-		if kind != webrtc.RTPCodecTypeVideo || ssrc == 0 {
+		if ssrc == 0 {
 			continue
+		}
+		publishing := source == p.bridge
+		if publishing {
+			p.publishBudget()
+		}
+		if kind != webrtc.RTPCodecTypeVideo {
+			continue
+		}
+		requestFrame := func() {
+			if !publishing {
+				lastRepair = time.Now()
+				clear(missing)
+			}
+			_ = source.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
 		}
 		for _, report := range reports {
 			switch r := report.(type) {
 			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
-				_ = source.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
+				requestFrame()
+			case *rtcp.TransportLayerNack:
+				if publishing {
+					if time.Since(lastRepair) >= 2*time.Second && burstLoss(r.Nacks) {
+						lastRepair = time.Now()
+						emit(map[string]any{"id": p.id, "event": "feedback", "burst": true})
+					}
+				} else if time.Since(lastRepair) >= 650*time.Millisecond && staleGap(missing, r.Nacks, time.Now()) {
+					requestFrame()
+				}
 			case *rtcp.ReceiverEstimatedMaximumBitrate:
-				// Only the network receiver can cap the publishing encoder. The
-				// local playback bridge observes the already-paced incoming stream.
 				if source == p.bridge {
 					_ = source.WriteRTCP([]rtcp.Packet{&rtcp.ReceiverEstimatedMaximumBitrate{Bitrate: r.Bitrate, SSRCs: []uint32{ssrc}}})
 				}

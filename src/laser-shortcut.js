@@ -7,7 +7,6 @@ function isToggleKey(event) {
     || node.matches?.('input, textarea, select, [role="textbox"]'));
 }
 
-// A single handler chooses one watching surface, including when several shares are open.
 export function bindLaserShortcut(surface, { canToggle, onToggle }) {
   const doc = surface.ownerDocument;
   let state = documents.get(doc);

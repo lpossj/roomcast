@@ -1,4 +1,3 @@
-// Small, inline raster & animated GIF avatars can travel with room state without remote fetches.
 export const MAX_AVATAR_LENGTH = 160 * 1024;
 export function cleanAvatar(value = '') {
   if (value === '') return '';

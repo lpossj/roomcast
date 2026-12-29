@@ -1,8 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-// Independently authored, deliberately restricted build of the pinned upstream.
-// No MCTier application source or Npcap redistributable is used.
 export async function patchEasyTier(root, pnet) {
   async function replace(file, before, after) {
     const source = await readFile(file, 'utf8');

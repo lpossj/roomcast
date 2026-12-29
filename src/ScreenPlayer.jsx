@@ -107,7 +107,6 @@ export default function ScreenPlayer({ laser, room, stream, iceServers, outputDe
   const own = playback.isSelf;
   const localStream = own ? transport?.screenStream : null;
 
-  // 是否真正进入这个共享
   const [entered, setEntered] = useState(() => initiallyEntered);
   const reconnect = () => {
     if (watchSession.current) {
@@ -229,8 +228,6 @@ export default function ScreenPlayer({ laser, room, stream, iceServers, outputDe
       prepareNetwork: () => window.roomcast?.prepareNetwork?.(),
       createFrameProbe,
       presentStream(media, onPresented, prepared) {
-        // Move the playing element, retaining the decoder, media clock and
-        // frame counters from the selected connection.
         if (prepared && videoRef.current !== prepared) {
           prepared.volume = videoRef.current.volume;
           videoHost.current.replaceChildren(prepared);
@@ -296,8 +293,6 @@ export default function ScreenPlayer({ laser, room, stream, iceServers, outputDe
         await container.requestFullscreen();
         return;
       }
-      // iPhone Safari implements no element fullscreen API; the native video player is the
-      // only route, and it reports through webkit events instead of fullscreenchange.
       if (mode === FULLSCREEN_VIDEO) {
         const left = () => { video.removeEventListener('webkitendfullscreen', left); setFullscreen(false); setControlsVisible(true); };
         video.addEventListener('webkitbeginfullscreen', () => { setFullscreen(true); setControlsVisible(true); }, { once: true });

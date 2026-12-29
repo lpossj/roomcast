@@ -131,19 +131,3 @@ export function ack(socket, event, payload, timeout = 15000) {
 
 export function initials(name = '') { return [...name.trim()][0]?.toUpperCase() || '访'; }
 export function timeLabel(value) { return new Date(value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }); }
-
-export function waitForIce(pc, signal, timeout = 12000) {
-  if (pc.iceGatheringState === 'complete') return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const cleanup = () => { clearTimeout(timer); pc.removeEventListener('icegatheringstatechange', check); signal?.removeEventListener('abort', aborted); };
-    const check = () => { if (pc.iceGatheringState === 'complete') { cleanup(); resolve(); } };
-    const aborted = () => { cleanup(); reject(new DOMException('Aborted', 'AbortError')); };
-    // Some networks silently drop STUN instead of rejecting it. Host candidates
-    // are gathered first and can still establish LAN/public direct links, so use
-    // the candidates already present instead of failing the whole screen session.
-    const timer = setTimeout(() => { cleanup(); resolve(); }, timeout);
-    pc.addEventListener('icegatheringstatechange', check);
-    signal?.addEventListener('abort', aborted, { once: true });
-    if (signal?.aborted) aborted();
-  });
-}

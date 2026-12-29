@@ -1,6 +1,5 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-
 contextBridge.exposeInMainWorld('roomcast', {
   desktop: true,
   onRoomClosing: callback => {
@@ -76,19 +75,12 @@ contextBridge.exposeInMainWorld('roomcast', {
 
   checkForUpdates: () =>
     ipcRenderer.invoke('roomcast:update-check'),
-  // Manual download is deliberately limited to opening the release page: automatic update
-  // installs by itself, and shipping per-asset download buttons only duplicated that.
   openReleasePage: () =>
     ipcRenderer.invoke('roomcast:update-open-page'),
-  // Automatic update. The main process decides whether this install may replace itself
-  // (portable EXE, program folder, or neither) and then hands the progress UI over to a
-  // dedicated updater window, because this window is closed as the first step.
   updateTarget: () =>
     ipcRenderer.invoke('roomcast:update-target'),
   startAutomaticUpdate: () =>
     ipcRenderer.invoke('roomcast:update-start'),
-  // A replacement that fails after the app exits leaves a marker; this reads and clears it
-  // so the failure is reported exactly once instead of silently running the old version.
   takeUpdateFailure: () =>
     ipcRenderer.invoke('roomcast:update-last-failure'),
 

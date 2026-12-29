@@ -60,8 +60,6 @@ function queryRegistrationView(view) {
   if (process.platform !== 'win32') {
     return { registered: false, path: '', pathExists: false, view: Number(view) };
   }
-  // reg export is read-only and preserves Unicode in its UTF-16 file. A shell
-  // query's locale-dependent stdout can corrupt non-ASCII installation paths.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'roomcast-vcam-query-'));
   try {
     const file = path.join(dir, 'camera.reg');
@@ -97,11 +95,6 @@ function classifyVirtualCameraRegistration({ reg32, reg64 }) {
 function roomcastRegistrationDecision({ reg32, reg64 }) {
   const has32 = typeof reg32 === 'object' ? reg32?.registered === true : reg32 === true;
   const has64 = typeof reg64 === 'object' ? reg64?.registered === true : reg64 === true;
-  // OBS 32.1.2's win-dshow plugin gates registration of the Virtual Camera
-  // output on the 32-bit COM registry view even inside 64-bit OBS. Roomcast's
-  // Chromium consumer is 64-bit, so both registry views are functional
-  // requirements: x86 makes the OBS output exist; x64 makes the camera
-  // consumable by Roomcast.
   return has32 && has64
     ? {
       ready: true,
@@ -183,9 +176,6 @@ function registrationAssessment(status, context = {}) {
     };
   }
 
-  // Never overwrite a valid external registration. Repair only the missing or
-  // stale registry view. This can intentionally leave one external view and one
-  // Roomcast-owned view, which is safer than clobbering a system OBS install.
   return {
     action: 'install-missing-views',
     ready: false,
@@ -353,9 +343,6 @@ function buildElevatedRegistrationScript({
 }
 
 function elevatedRegistrationCommand(script) {
-  // Carry the fixed script in the process arguments, never reopen a user-writable .ps1 as admin.
-  // Compress before encoding: combined component setup can otherwise exceed
-  // Windows' 32767-character command line limit for long installation paths.
   const compressed = gzipSync(Buffer.from(script, 'utf8')).toString('base64');
   const bootstrap = `$rcBytes=[Convert]::FromBase64String('${compressed}'); $rcStream=[IO.MemoryStream]::new($rcBytes); $rcGzip=[IO.Compression.GZipStream]::new($rcStream,[IO.Compression.CompressionMode]::Decompress); $rcReader=[IO.StreamReader]::new($rcGzip,[Text.Encoding]::UTF8); $rcCode=$rcReader.ReadToEnd(); $rcReader.Dispose(); & ([ScriptBlock]::Create($rcCode))`;
   const encoded = encodePowerShell(bootstrap);
@@ -531,7 +518,6 @@ async function registerRoomcastVirtualCamera({
       throw error;
     }
   } finally {
-    // Result is read-only to non-admin users; leave the small diagnostic receipt in the protected directory.
     await fsp.rm(resultPath, { force: true }).catch(() => {});
   }
 
@@ -576,8 +562,6 @@ async function ensureObsVirtualCameraRegistration({ engine, dataRoot, networkSet
     };
   }
 
-  // Startup runs once; a later explicit share request is a new attempt. Keep
-  // actual registration state authoritative after cancellation or a failure.
   const { stoppedPreRegistrationObs } = await prepareEngineForFreshVirtualCameraRegistration(engine);
   const registration = await registerRoomcastVirtualCamera({
     module32: modules.module32,

@@ -288,8 +288,6 @@ export default function App() {
     const viewport = window.visualViewport;
     if (desktopChrome || !viewport) return;
     const root = document.documentElement;
-    // Some mobile keyboards resize only the visual viewport. Keep the chat
-    // composer and open dialog inside it without interfering with pinch zoom.
     const sync = () => {
       if (viewport.scale === 1 && viewport.height + 1 < root.clientHeight) {
         root.style.setProperty('--web-visible-height', `${viewport.height}px`);
@@ -640,8 +638,6 @@ export default function App() {
     const nativeShareAudio = Boolean(window.roomcast?.startAudioCapture && /(?:system|application|exclude)/.test(String(options.audioMode || '')));
     const captureRequest = nativeShareAudio ? { ...captureOptions, systemAudio: false, microphone: false } : captureOptions;
     const captureFactory = options.sourceType === 'camera' ? startCameraCapture : options.captureBackend === 'obs' ? startObsFixedFpsCapture : startIntegratedCapture;
-    // Retry incomplete desktop setup on an explicit share action. Preserve the
-    // browser's immediate capture call and its transient user activation.
     const captureTask = window.roomcast?.prepareNetwork
       ? window.roomcast.prepareNetwork().catch(() => null).then(() => captureFactory(captureRequest))
       : captureFactory(captureRequest);

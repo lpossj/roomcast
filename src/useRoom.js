@@ -9,10 +9,7 @@ import { imageDimensionsAllowed, imageMagicMatches, MAX_IMAGE_CACHE_BYTES, readI
 import { savePreference } from './preferences.js';
 import { playSound } from './sounds.js';
 
-// JPEG dimension markers can follow large metadata blocks. Keep parsing bounded
-// by the existing maximum accepted image size instead of truncating valid headers.
 const MAX_IMAGE_HEADER_BYTES = 10 * 1024 * 1024;
-// Nine other members can each have two uploads in flight.
 const MAX_INCOMING_IMAGES = 18;
 const INCOMING_IMAGE_TIMEOUT_MS = 60_000;
 
@@ -31,6 +28,15 @@ function imageHeaderBytes(chunks) {
     offset += take;
   }
   return result;
+}
+
+function roomIceConfig(result, previous = []) {
+  const controlIceServers = result.controlIceServers || result.iceServers || previous;
+  return {
+    iceServers: controlIceServers,
+    controlIceServers,
+    mediaIceServers: result.mediaIceServers || mediaIceServers(controlIceServers),
+  };
 }
 
 export default function useRoom(onError) {
@@ -71,9 +77,7 @@ export default function useRoom(onError) {
         if (stopped || socketRef.current !== socket || socket.closed) return;
         const roomConnection = socket.isHost ? 'P2P' : socket.remote?.roomcastNative ? '原生直连' : report ? campusStatsRoute(report) : '路线检测中';
         setConfig(current => current?.p2p && current.roomConnection !== roomConnection ? { ...current, roomConnection } : current);
-      } catch {
-        // A closed connection is handled by the existing room lifecycle.
-      } finally { reading = false; }
+      } catch {} finally { reading = false; }
     };
     void refresh();
     const timer = setInterval(refresh, 3000);
@@ -217,9 +221,7 @@ export default function useRoom(onError) {
 
         afterSeq = result.latestSeq;
       }
-    } catch {
-      // ignore
-    } finally {
+    } catch {} finally {
       historyBusyRef.current = false;
     }
   }, [mergeMessages]);
@@ -228,8 +230,6 @@ export default function useRoom(onError) {
     setHistoryLoading(true);
 
     try {
-      // History is optional for entering an authenticated room. A transient
-      // failure gets one retry without tearing down screen/voice connections.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         if (socketRef.current !== socket || !socket.connected) return;
         try {
@@ -491,8 +491,6 @@ export default function useRoom(onError) {
       outcome = { cancelled: true };
     } finally {
       recordLifecycle('leave', operation.signal.aborted ? 'cancelled' : failed ? 'failed' : 'completed', performance.now() - started);
-      // A previous leave must never clear a newer room. Reset the UI even when
-      // migration or transport cleanup throws; forced leave does not await either.
       if (operationRef.current === operation) {
         operationRef.current = null;
         socketRef.current = null;
@@ -537,15 +535,11 @@ export default function useRoom(onError) {
 
     setConnection('connecting');
 
-    let socket;
-
     try {
       setServer(base);
 
-      // This is the user's create/join action; room recovery reuses its socket.
       if (window.roomcast?.prepareNetwork) await wait(window.roomcast.prepareNetwork().catch(() => null));
 
-      // Browser rooms run the same room rules locally and have no /api/config endpoint.
       let remoteConfig = { peerServer: '' };
       if (!isP2P || (mode === 'create' && window.roomcast?.desktop)) {
         const response = await wait(fetch(`${base}/api/config`, { signal: AbortSignal.any([operation.signal, AbortSignal.timeout(10000)]) }));
@@ -556,319 +550,111 @@ export default function useRoom(onError) {
       operation.signal.throwIfAborted();
       setConfig(remoteConfig);
 
-      if (isP2P) {
-        socket = new P2PRoom();
-        socketRef.current = socket;
-
-        socket.on('room:state', value => {
-        if (socketRef.current !== socket) return;
-          receiveRoom(value);
-          void syncMissingMessages(socket);
-        });
-
-        socket.on(
-          'chat:message',
-          value => receiveChatMessage(value, socket),
-        );
-
-        socket.on('chat:recalled', receiveRecall);
-        socket.on('image:start', receiveImageStart);
-        socket.on('image:chunk', receiveImageChunk);
-        socket.on('image:complete', receiveImageComplete);
-        socket.on('image:abort', receiveImageAbort);
-        socket.on('member:left', memberLeft);
-
-        socket.on('room:owner-token', value => {
-        if (socketRef.current !== socket) return;
-          setOwnerToken(
-            typeof value?.ownerToken === 'string'
-              ? value.ownerToken
-              : '',
-          );
-        });
-
-        socket.on('room:credential', value => {
-          if (socketRef.current !== socket) return;
-          setConfig(current => ({ ...current, inviteSecret: value.inviteSecret }));
-        });
-
-        socket.on('room:resumed', value => {
-          if (socketRef.current !== socket) return;
-
-          receiveRoom(value.room);
-
-          setReadToken(value.readToken || '');
-          setOwnerToken(value.ownerToken || '');
-
-          setConfig(current => {
-            const controlIceServers = (
-              value.controlIceServers
-              || value.iceServers
-              || current?.controlIceServers
-              || []
-            );
-
-            return {
-              ...current,
-              iceServers: controlIceServers,
-              controlIceServers,
-              mediaIceServers:
-                value.mediaIceServers
-                || mediaIceServers(controlIceServers),
-            };
-          });
-        });
-
-        socket.on('room:kicked', value => {
-          if (socketRef.current !== socket) return;
-
-          playSound('kick');
-          membersRef.current = null;
-
-          clearMessages();
-
-          socketRef.current = null;
-          socket.removeAllListeners();
-          socket.disconnect();
-
-          setRoom(null);
-          setSelfId('');
-          setReadToken('');
-          setOwnerToken('');
-          setConnection('idle');
-
-          errorRef.current(
-            value?.error || '你已被移出房间。',
-          );
-        });
-
-        socket.on(
-          'p2p:notice',
-          text => { if (socketRef.current === socket) errorRef.current(text); },
-        );
-
-        socket.on('disconnect', reason => {
-          if (socketRef.current !== socket) return;
-
-          playSound('leave');
-          membersRef.current = null;
-
-          clearMessages();
-
-          socketRef.current = null;
-
-          setRoom(null);
-          setSelfId('');
-          setReadToken('');
-          setOwnerToken('');
-          setConnection('idle');
-
-          if (reason !== 'io client disconnect') {
-            errorRef.current(
-              `${reason}，请重新加入房间。`,
-            );
-          }
-        });
-
-        const result = await wait(socket.enter(
-          mode,
-          details,
-          remoteConfig,
-        ));
-        if (socketRef.current !== socket) {
-          recordLifecycle(diagnosticOperation, 'cancelled', performance.now() - started);
-          return { cancelled: true };
-        }
-
-        receiveRoom(result.room);
-        playSound('join');
-
-        setSelfId(result.selfId);
-        setReadToken(result.readToken);
-        setOwnerToken(result.ownerToken || '');
-        setConnection('connected');
-
-        const controlIceServers = (
-          result.controlIceServers
-          || result.iceServers
-          || []
-        );
-
-        setConfig({
-          ...remoteConfig,
-          iceServers: controlIceServers,
-          controlIceServers,
-          mediaIceServers:
-            result.mediaIceServers
-            || mediaIceServers(controlIceServers),
-          relayInvite: result.relayInvite || '',
-          inviteSecret: result.inviteSecret || '',
-          campusSecret: result.campusSecret || '',
-          // Carried on the invite as &signal=; kept in config so every member re-shares it.
-          peerServer: result.peerServer || remoteConfig.peerServer || '',
-          relayEnabled: containsTurn(controlIceServers),
-          p2p: true,
-          mediaP2P: true,
-          roomConnection: result.roomConnection || 'P2P',
-        });
-
-        // New rooms have no history; joining loads it without gating room entry.
-        operation.signal.throwIfAborted();
-        if (mode !== 'create') void loadInitialMessages(socket);
-
-        savePreference(
-          'nickname',
-          details.nickname.trim(),
-        );
-
-        recordLifecycle(diagnosticOperation, 'completed', performance.now() - started);
-        return result;
-      }
-
-      socket = io(base, {
-        autoConnect: false,
-        reconnection: false,
-        timeout: 10000,
-      });
-
+      const socket = isP2P
+        ? new P2PRoom()
+        : io(base, { autoConnect: false, reconnection: false, timeout: 10000 });
       socketRef.current = socket;
 
       socket.on('room:state', value => {
-          if (socketRef.current !== socket) return;
+        if (socketRef.current !== socket) return;
         receiveRoom(value);
         void syncMissingMessages(socket);
       });
-
-      socket.on(
-        'chat:message',
-        value => receiveChatMessage(value, socket),
-      );
-
+      socket.on('chat:message', value => receiveChatMessage(value, socket));
       socket.on('chat:recalled', receiveRecall);
       socket.on('image:start', receiveImageStart);
       socket.on('image:chunk', receiveImageChunk);
       socket.on('image:complete', receiveImageComplete);
       socket.on('image:abort', receiveImageAbort);
       socket.on('member:left', memberLeft);
-
       socket.on('room:owner-token', value => {
-          if (socketRef.current !== socket) return;
-        setOwnerToken(
-          typeof value?.ownerToken === 'string'
-            ? value.ownerToken
-            : '',
-        );
+        if (socketRef.current === socket) setOwnerToken(typeof value?.ownerToken === 'string' ? value.ownerToken : '');
       });
 
-      socket.on('room:kicked', value => {
+      function endSession(kicked, message) {
         if (socketRef.current !== socket) return;
-
-        playSound('kick');
+        playSound(kicked ? 'kick' : 'leave');
         membersRef.current = null;
-
         clearMessages();
-
         socketRef.current = null;
-        socket.removeAllListeners();
-        socket.disconnect();
-
+        if (kicked || !isP2P) socket.removeAllListeners();
+        if (kicked) socket.disconnect();
         setRoom(null);
         setSelfId('');
         setReadToken('');
         setOwnerToken('');
         setConnection('idle');
+        if (message) errorRef.current(message);
+      }
 
-        errorRef.current(
-          value?.error || '你已被移出房间。',
-        );
-      });
-
+      socket.on('room:kicked', value => endSession(true, value?.error || '你已被移出房间。'));
       socket.on('disconnect', reason => {
-        if (socketRef.current !== socket) return;
-
-        playSound('leave');
-        membersRef.current = null;
-
-        clearMessages();
-
-        socketRef.current = null;
-        socket.removeAllListeners();
-
-        setRoom(null);
-        setSelfId('');
-        setReadToken('');
-        setOwnerToken('');
-        setConnection('idle');
-
-        if (reason !== 'io client disconnect') {
-          errorRef.current(
-            '与房间的连接已断开，屏幕共享已结束。请重新加入。',
-          );
-        }
+        const message = isP2P ? `${reason}，请重新加入房间。` : '与房间的连接已断开，屏幕共享已结束。请重新加入。';
+        endSession(false, reason === 'io client disconnect' ? '' : message);
       });
 
-      await wait(new Promise((resolve, reject) => {
-        socket.once('connect', resolve);
-
-        socket.once(
-          'connect_error',
-          () => reject(
-            new Error(
-              '连接服务失败，请检查服务是否启动及网络地址',
-            ),
-          ),
-        );
-
-        socket.connect();
-      }));
-
-      const result = await wait(ack(
-        socket,
-        `room:${mode}`,
-        {
+      let result;
+      if (isP2P) {
+        socket.on('room:credential', value => {
+          if (socketRef.current !== socket) return;
+          setConfig(current => ({ ...current, inviteSecret: value.inviteSecret }));
+        });
+        socket.on('room:resumed', value => {
+          if (socketRef.current !== socket) return;
+          receiveRoom(value.room);
+          setReadToken(value.readToken || '');
+          setOwnerToken(value.ownerToken || '');
+          setConfig(current => ({ ...current, ...roomIceConfig(value, current?.controlIceServers) }));
+        });
+        socket.on('p2p:notice', text => {
+          if (socketRef.current === socket) errorRef.current(text);
+        });
+        result = await wait(socket.enter(mode, details, remoteConfig));
+      } else {
+        await wait(new Promise((resolve, reject) => {
+          socket.once('connect', resolve);
+          socket.once('connect_error', () => reject(new Error('连接服务失败，请检查服务是否启动及网络地址')));
+          socket.connect();
+        }));
+        result = await wait(ack(socket, `room:${mode}`, {
           nickname: details.nickname.trim(),
           ...(mode === 'create'
-            ? {
-              name: details.name.trim(),
-              createKey: details.createKey || '',
-            }
-            : {
-              roomId: details.roomId.trim(),
-            }),
-        },
-      ));
-      if (socketRef.current !== socket) return { cancelled: true };
+            ? { name: details.name.trim(), createKey: details.createKey || '' }
+            : { roomId: details.roomId.trim() }),
+        }));
+      }
 
+      if (socketRef.current !== socket) {
+        recordLifecycle(diagnosticOperation, 'cancelled', performance.now() - started);
+        return { cancelled: true };
+      }
       receiveRoom(result.room);
       playSound('join');
-
-      setSelfId(result.selfId || socket.id);
+      setSelfId(isP2P ? result.selfId : result.selfId || socket.id);
       setReadToken(result.readToken);
       setOwnerToken(result.ownerToken || '');
       setConnection('connected');
 
-      const controlIceServers = result.iceServers || [];
-
+      const ice = roomIceConfig(isP2P ? result : { iceServers: result.iceServers });
       setConfig({
         ...remoteConfig,
-        iceServers: controlIceServers,
-        controlIceServers,
-        mediaIceServers: mediaIceServers(controlIceServers),
-        roomConnection: 'Socket.IO',
+        ...ice,
+        ...(isP2P ? {
+          relayInvite: result.relayInvite || '',
+          inviteSecret: result.inviteSecret || '',
+          campusSecret: result.campusSecret || '',
+          peerServer: result.peerServer || remoteConfig.peerServer || '',
+          relayEnabled: containsTurn(ice.controlIceServers),
+          p2p: true,
+          mediaP2P: true,
+          roomConnection: result.roomConnection || 'P2P',
+        } : { roomConnection: 'Socket.IO' }),
       });
 
       operation.signal.throwIfAborted();
       if (mode !== 'create') void loadInitialMessages(socket);
-
-      savePreference(
-        'nickname',
-        details.nickname.trim(),
-      );
-
-      savePreference(
-        'server',
-        base,
-      );
+      savePreference('nickname', details.nickname.trim());
+      if (!isP2P) savePreference('server', base);
 
       recordLifecycle(diagnosticOperation, 'completed', performance.now() - started);
       return result;

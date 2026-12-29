@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"math/bits"
+	"time"
 
 	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/pkg/cc"
 	"github.com/pion/interceptor/pkg/gcc"
+	"github.com/pion/interceptor/pkg/nack"
 	"github.com/pion/interceptor/pkg/report"
+	"github.com/pion/interceptor/pkg/twcc"
 	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 )
@@ -22,9 +26,7 @@ func captureTimeID(extensions []webrtc.RTPHeaderExtensionParameter) uint8 {
 	return 0
 }
 
-// Forward the original RTP/NTP clock on each track. Generating a new sender
-// report from arrival time at every hop would turn network jitter into A/V skew.
-func bridgeInterceptors(media *webrtc.MediaEngine, sendBudget int) (*interceptor.Registry, func() int, error) {
+func bridgeInterceptors(media *webrtc.MediaEngine, sendBudget int, hasTWCC bool) (*interceptor.Registry, func() int, error) {
 	registry := &interceptor.Registry{}
 	for _, kind := range []webrtc.RTPCodecType{webrtc.RTPCodecTypeAudio, webrtc.RTPCodecTypeVideo} {
 		if err := media.RegisterHeaderExtension(webrtc.RTPHeaderExtensionCapability{URI: captureTimeURI}, kind); err != nil {
@@ -34,7 +36,13 @@ func bridgeInterceptors(media *webrtc.MediaEngine, sendBudget int) (*interceptor
 	var estimate cc.BandwidthEstimator
 	if sendBudget > 0 {
 		controller, err := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
-			return gcc.NewSendSideBWE(gcc.SendSideBWEInitialBitrate(sendBudget), gcc.SendSideBWEMaxBitrate(sendBudget))
+			// The user's ceiling is not a path estimate. Give TWCC time to
+			// measure the path before a large opening frame fills the uplink.
+			initial := sendBudget
+			if hasTWCC {
+				initial = min(sendBudget, 2_500_000)
+			}
+			return gcc.NewSendSideBWE(gcc.SendSideBWEInitialBitrate(initial), gcc.SendSideBWEMaxBitrate(sendBudget))
 		})
 		if err != nil {
 			return nil, nil, err
@@ -50,10 +58,10 @@ func bridgeInterceptors(media *webrtc.MediaEngine, sendBudget int) (*interceptor
 		return nil, nil, err
 	}
 	registry.Add(receiver)
-	if err = webrtc.ConfigureNack(media, registry); err != nil {
+	if err = webrtc.ConfigureNackWithOptions(media, registry, []nack.GeneratorOption{nack.GeneratorMaxNacksPerPacket(2)}); err != nil {
 		return nil, nil, err
 	}
-	if err = webrtc.ConfigureTWCCSender(media, registry); err != nil {
+	if err = webrtc.ConfigureTWCCSenderWithOptions(media, registry, twcc.SendInterval(50*time.Millisecond)); err != nil {
 		return nil, nil, err
 	}
 	if err = webrtc.ConfigureStatsInterceptor(registry); err != nil {
@@ -67,6 +75,43 @@ func bridgeInterceptors(media *webrtc.MediaEngine, sendBudget int) (*interceptor
 	}, nil
 }
 
+// TWCC covers the bundled transport. Either sender may receive its feedback.
+func (p *peer) publishBudget() {
+	if p.budget == nil {
+		return
+	}
+	last, budget := p.lastBudget.Load(), int64(p.budget())
+	if budget > 0 && (budget < last*95/100 || budget > last*105/100) && p.lastBudget.CompareAndSwap(last, budget) {
+		emit(map[string]any{"id": p.id, "event": "feedback", "bitrate": budget})
+	}
+}
+
+// One NACK pair covers the first gap and the following 16 packets.
+func burstLoss(pairs []rtcp.NackPair) bool {
+	for _, pair := range pairs {
+		if 1+bits.OnesCount16(uint16(pair.LostPackets)) >= 3 {
+			return true
+		}
+	}
+	return false
+}
+
+// The local decoder may alternate requests for several gaps after network repairs.
+func staleGap(missing map[uint16]time.Time, pairs []rtcp.NackPair, now time.Time) bool {
+	for _, pair := range pairs {
+		id := pair.PacketID
+		if age := now.Sub(missing[id]); age > 2*time.Second {
+			if len(missing) >= 256 {
+				clear(missing)
+			}
+			missing[id] = now
+		} else if age >= 220*time.Millisecond {
+			return true
+		}
+	}
+	return false
+}
+
 func forwardSenderClock(ctx context.Context, ready <-chan struct{}, receiver *webrtc.RTPReceiver, source uint32, sender *webrtc.RTPSender, dest *webrtc.PeerConnection, cname string) {
 	for {
 		reports, _, err := receiver.ReadRTCP()
@@ -78,8 +123,6 @@ func forwardSenderClock(ctx context.Context, ready <-chan struct{}, receiver *we
 			if !ok || sr.SSRC != source {
 				continue
 			}
-			// Keep the original clock mapping until this track has sent RTP
-			// on the connected outgoing leg, so the receiver knows its SSRC.
 			select {
 			case <-ctx.Done():
 				return
@@ -92,7 +135,6 @@ func forwardSenderClock(ctx context.Context, ready <-chan struct{}, receiver *we
 			translated := *sr
 			translated.SSRC = uint32(encodings[0].SSRC)
 			translated.Reports = nil
-			// Both outgoing SSRCs use the same CNAME advertised in Pion's SDP.
 			_ = dest.WriteRTCP([]rtcp.Packet{&translated, rtcp.NewCNAMESourceDescription(translated.SSRC, cname)})
 		}
 	}

@@ -1,21 +1,3 @@
-// Removes abandoned packaging scratch directories from the system temp directory.
-//
-// electron-builder drives its portable/NSIS targets through an `ns<random>.tmp` working
-// directory in %TEMP% that holds the whole app archive (`app-64.7z`, ~0.5-1.2 GB). It is
-// cleaned up on success but survives when a build is interrupted, so repeated packaging
-// silently fills the disk. Roomcast's own portable wrapper unpacks the app into a temp
-// directory of the SAME shape, so layout alone cannot tell a dead build from a live app.
-//
-// Every guard below must pass before anything is deleted:
-//   1. the entry sits directly in the temp root and its name matches `ns*.tmp`,
-//   2. it contains an electron-builder artifact (`app-64.7z` or a `7z-out/` directory),
-//   3. nothing inside it was written within `minAgeMs` (default 60 minutes),
-//   4. it is not in use. Windows refuses to rename a directory that has a running
-//      executable or a process working directory inside it, so a rename probe is a
-//      reliable liveness test: if the probe fails, the directory is left alone.
-//
-// Dry run by default; pass --apply to actually delete.
-
 import { existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -59,12 +41,8 @@ function isScratchDirectory(tempDir, entry) {
   return SCRATCH_MARKERS.some(marker => existsSync(path.join(dir, marker)));
 }
 
-// A successful rename proves nothing inside is mapped by a running process, so the
-// directory can be treated as abandoned. A failed rename means a build or a portable
-// Roomcast instance is still using it.
 function claim(dir) {
   const claimed = `${dir}${CLAIM_SUFFIX}`;
-  // An existing claim belongs to another run; never delete it without its own checks.
   if (existsSync(claimed)) return '';
   try {
     renameSync(dir, claimed);
@@ -100,9 +78,6 @@ export function cleanBuildScratch({ tempDir = os.tmpdir(), minAgeMs = DEFAULT_MI
   let bytes = 0;
 
   for (const item of stale) {
-    // Only probe when actually deleting. Renaming a directory refreshes its mtime, so
-    // probing during a dry run would make the directory look freshly written and the age
-    // guard would then refuse to ever clean it.
     if (!apply) {
       removed.push(item);
       bytes += item.bytes;

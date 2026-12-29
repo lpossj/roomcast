@@ -1,5 +1,3 @@
-// Read-only Win32 geometry bridge. Compiled once with Windows' .NET Framework;
-// runs only while a desktop laser trail is alive. No mouse hooks or input injection.
 using System;
 using System.IO;
 using System.Text;
@@ -86,8 +84,6 @@ internal static class DesktopLaserGeometry
         List<IntPtr> matches = new List<IntPtr>();
         EnumWindows(delegate(IntPtr window, IntPtr unused) {
             uint pid; GetWindowThreadProcessId(window, out pid);
-            // OBS title priority may fall back to another same-titled window. An
-            // overlay must be stricter: ambiguous or inaccessible identity hides.
             if (IsWindowVisible(window) && String.Equals(ReadText(window, true), title, StringComparison.OrdinalIgnoreCase)
                 && String.Equals(ReadText(window, false), name, StringComparison.OrdinalIgnoreCase)
                 && String.Equals(ReadExe(pid), exe, StringComparison.OrdinalIgnoreCase)) matches.Add(window);
@@ -123,7 +119,6 @@ internal static class DesktopLaserGeometry
                 visible = GetClientRect(target, out rect) && ClientToScreen(target, ref origin);
                 rect.Right += origin.X; rect.Bottom += origin.Y; rect.Left += origin.X; rect.Top += origin.Y;
             } else if (visible) {
-                // WGC captures the visible frame, excluding invisible resize borders.
                 if (DwmGetWindowAttribute(target, 9, out rect, Marshal.SizeOf(typeof(Rect))) != 0) visible = GetWindowRect(target, out rect);
             }
         }
@@ -148,24 +143,20 @@ internal static class DesktopLaserGeometry
                 target = new IntPtr(value); GetWindowThreadProcessId(target, out targetPid);
                 if (args.Length > 3 && args[3] != "0" && args[3] != targetPid.ToString()) return 2;
             } else return 1;
-            // Electron owns monitor topology notifications. A monitor lookup is
-            // one-shot and the process exits immediately, with no global hooks.
             if (monitorId != null) { Emit(); return 0; }
-            // A forced Roomcast exit must not leave this message pump orphaned.
             Process parent = args.Length > 4 ? Process.GetProcessById(Int32.Parse(args[4])) : null;
             if (parent != null) {
                 parent.EnableRaisingEvents = true;
                 parent.Exited += delegate { Environment.Exit(0); };
                 if (parent.HasExited) return 0;
             }
-            // Hook callbacks and all geometry reads run on this DPI-aware thread.
             callback = delegate(IntPtr hook, uint type, IntPtr window, int obj, int child, uint thread, uint time) {
                 if (type == 3 || window == target) Emit();
             };
             List<IntPtr> hooks = new List<IntPtr>();
-            hooks.Add(SetWinEventHook(3, 3, IntPtr.Zero, callback, 0, 0, 0)); // foreground
+            hooks.Add(SetWinEventHook(3, 3, IntPtr.Zero, callback, 0, 0, 0));
             hooks.Add(SetWinEventHook(0x8000, 0x800C, IntPtr.Zero, callback, targetPid, 0, 0));
-            hooks.Add(SetWinEventHook(0x0016, 0x0017, IntPtr.Zero, callback, targetPid, 0, 0)); // minimize
+            hooks.Add(SetWinEventHook(0x0016, 0x0017, IntPtr.Zero, callback, targetPid, 0, 0));
             Emit();
             Message message;
             while (GetMessage(out message, IntPtr.Zero, 0, 0) > 0) { TranslateMessage(ref message); DispatchMessage(ref message); }

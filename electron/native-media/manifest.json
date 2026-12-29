@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "0.14.5-beta.8",
+  "version": "0.14.5-beta.9",
   "recordedAt": "2026-10-25T05:26:05.214Z",
   "obsVersion": "32.1.2",
   "libdatachannel": {
@@ -11,7 +11,7 @@
   },
   "files": {
     "electron/native-media/build-helper.ps1": "64abb2a685115796ff6715d9b232986691e3b6dc6a0fbbb75f55e81eead65d25",
-    "electron/native-media/build-obs-plugin.ps1": "ba1293253dac5b4dc94091a6be99cf4f82e41389cc7b1eb20b22c9a41597d319",
+    "electron/native-media/build-obs-plugin.ps1": "92d396e4eea9fb9160e85cddc92cf7cd7e23db412a5a0ec2ed34e83d7a69f9e8",
     "electron/native-media/GPL-2.0.txt": "78ce5d7501f02474332840dc892748c304033a94d23356ba7a95a939dc38f7b2",
     "electron/native-media/LIBDATACHANNEL-LICENSES.txt": "1a7cde8899b51b92a001a9bd2317651d583561d8e4e8c518f4caa003771cbf06",
     "electron/native-media/MPL-2.0.txt": "32ee9dbf6196874fc9d406c54a888a6c4cbb9aa4a7f35b46befeaff43a78fe85",
@@ -19,8 +19,8 @@
     "electron/native-media/obs.def": "2f61128414be801ca7de61a3a6730cfbe7f11012e25c714d12f8bb5cafb6d6d3",
     "electron/native-media/obsconfig.h": "b54704f92da4229aff445a5ebfea60209feb1e511be46487ff9b96e1278a6e00",
     "electron/native-media/PROTOCOL.md": "f0bc1e9a9401ce1cf3693247b00f439edee6aaf4bdc284f842b974f64d52d475",
-    "electron/native-media/roomcast-native-rtc.c": "6ee889e5b2473ec5e4ab245aa3866e531a37e1dac5cffc2adb7f4324ee4dfab6",
-    "electron/native-media/roomcast-native.c": "f626233a481934200ec2b22d8f477036d73cefc30273e9ace260196bb36c4d77",
+    "electron/native-media/roomcast-native-rtc.c": "4d95221ed038747f179fcdef32d4072f51916c49528b7915c5916d677b32d064",
+    "electron/native-media/roomcast-native.c": "8f911d0c676205be2a1d9fb4a8ec74ce9f6a829fc2b22be99b5f16305b6c3bcc",
     "runtime/native-media/RoomcastNativeMedia.exe": "b93fb12ac058c3103b8507c7a8a9e79ec8a99a0bc89ab035b77b2cea08fe5cde",
     "runtime/native-media/roomcast-native.dll": "61a07f4015f196aead42b4c60d8b15f8959ce795431b5441131f3005c648a591",
     "runtime/obs-bundle/bin/64bit/datachannel.dll": "fab6be28221b31b65650deb3e2b994711916b85a5c89d3582f10b742665b7652"

@@ -1,4 +1,3 @@
-// Reading an invitation only fills the join form; it must never join a room.
 export function roomInviteFromUrl(value) {
   const text = String(value || '').trim();
   if (/^roomcast:\/\/join\//i.test(text)) return text;
@@ -13,7 +12,6 @@ export function readPageInvite(page, useRemembered = true) {
   const invite = roomInviteFromUrl(page.location.href);
   if (invite) {
     try { page.sessionStorage.setItem('roomcast-campus-lab:invite', invite); } catch { }
-    // Storage denial must not discard the invitation or prevent showing the form.
     try {
       const clean = new URL(page.location.href);
       const fragment = new URLSearchParams(clean.hash.slice(1));

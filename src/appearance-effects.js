@@ -30,8 +30,6 @@ export function confetti(x, y) {
   return stop;
 }
 
-// Drive the snapshot explicitly; its CSS animation only keeps it alive.
-// Percentages use the snapshot's reference box, independent of display scaling.
 export function revealSnapshot(root) {
   let frame, started, settled = false, resolve, reject;
   const finished = new Promise((done, failed) => { resolve = done; reject = failed; });
@@ -44,19 +42,16 @@ export function revealSnapshot(root) {
     try {
       started ??= now;
       const progress = Math.min(1, (now - started) / 680);
-      // Quadratic ease-out reaches zero velocity only at the outer edge.
       const radius = 144 * progress * (2 - progress);
       root.style.setProperty('--theme-reveal-radius', `${radius}%`);
       if (progress < 1) frame = requestAnimationFrame(draw);
-      else frame = requestAnimationFrame(cancel); // Paint full coverage before release.
+      else frame = requestAnimationFrame(cancel);
     } catch (error) { settled = true; reject(error); }
   };
   frame = requestAnimationFrame(draw);
   return { finished, cancel };
 }
 
-// Normal DOM/CSS works without View Transitions or pseudo-element animations.
-// This fallback never clones live media or captures the room's contents.
 export function fallbackReveal(x, y, radius) {
   const ripple = document.createElement('div');
   ripple.className = 'theme-reveal-fallback';
@@ -72,7 +67,6 @@ export function fallbackReveal(x, y, radius) {
     ripple.remove(); resolve();
   };
   frame = requestAnimationFrame(() => {
-    // Commit the start geometry so engines do not coalesce both CSS states.
     void ripple.offsetWidth;
     ripple.classList.add('is-active');
     timer = setTimeout(cancel, 680);

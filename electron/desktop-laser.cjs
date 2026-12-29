@@ -4,11 +4,10 @@ const { createHash } = require('node:crypto');
 const { spawn } = require('node:child_process');
 
 const TRAIL_IDLE_MS = 1300;
-const TRAIL_LIFETIME_MS = 1250; // Keep aligned with laser-canvas.mjs.
+const TRAIL_LIFETIME_MS = 1250;
 const SURFACE_SCHEME = 'roomcast-laser';
 const SURFACE_URL = `${SURFACE_SCHEME}://overlay/desktop-laser.html`;
 function registerDesktopLaserScheme(protocol) {
-  // Register before app.ready. Do not grant file:// access or bypass CSP.
   protocol.registerSchemesAsPrivileged([{ scheme: SURFACE_SCHEME, privileges: { standard: true, secure: true } }]);
 }
 const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 128 && !/[\u0000-\u001f]/.test(value);
@@ -41,7 +40,6 @@ function createDesktopLaser({ app, BrowserWindow, ipcMain, screen, session, isOw
   });
   const diagnostic = (stage, details = {}) => {
     const signature = JSON.stringify(details);
-    // No packet/geometry logging, and repeated identical states cause no I/O.
     if (diagnosticStates.get(stage) === signature) return;
     diagnosticStates.set(stage, signature);
     diagnosticEntries.push({ at: new Date().toISOString(), stage, ...details });
@@ -74,8 +72,6 @@ function createDesktopLaser({ app, BrowserWindow, ipcMain, screen, session, isOw
       if (!['GET', 'HEAD'].includes(request.method) || url.protocol !== `${SURFACE_SCHEME}:`
         || url.hostname !== 'overlay' || url.port || url.username || url.password || url.search || url.hash
         || !(asset = assets.get(url.pathname))) return new Response(null, { status: 404 });
-      // fs understands app.asar even when the file:// ASAR loader is disabled.
-      // Fixed names avoid exposing the Electron directory or arbitrary paths.
       if (!assetBytes.has(asset.file)) assetBytes.set(asset.file, fs.promises.readFile(path.join(__dirname, asset.file)));
       const bytes = await assetBytes.get(asset.file);
       diagnostic('surface-resource', { asset: asset.kind, loaded: true });
@@ -123,8 +119,6 @@ function createDesktopLaser({ app, BrowserWindow, ipcMain, screen, session, isOw
       await fs.promises.mkdir(directory, { recursive: true });
       const sourceFile = path.join(directory, 'desktop-laser-geometry.cs');
       await fs.promises.writeFile(sourceFile, source);
-      // Source may live inside app.asar. Only this small source is copied out;
-      // compilation is a local cache preparation step, never a runtime test.
       await new Promise((resolve, reject) => {
         const child = spawn(compiler, ['/nologo', '/optimize+', '/target:exe', '/platform:anycpu', `/out:${executable}`, sourceFile], { windowsHide: true, stdio: 'ignore' });
         const timeout = setTimeout(() => { child.kill(); reject(Object.assign(new Error('Geometry compiler timed out'), { code: 'HELPER_COMPILE_TIMEOUT' })); }, 15000);
@@ -192,7 +186,6 @@ function createDesktopLaser({ app, BrowserWindow, ipcMain, screen, session, isOw
       if (helper !== child) return;
       diagnostic('helper-exit', { code, signal });
       helper = null;
-      // Monitor geometry is a one-shot read refreshed by Electron display events.
       if (target?.type !== 'monitor' || code !== 0) { helperFailed = true; applyBounds(null); }
     });
   }
@@ -202,7 +195,6 @@ function createDesktopLaser({ app, BrowserWindow, ipcMain, screen, session, isOw
       const display = screen.getAllDisplays().find(item => String(item.id) === target.id);
       applyBounds(display ? { ...display.bounds, visible: true, dip: true } : null);
     } else if (target.type === 'monitor') { applyBounds(null); void startHelper(); }
-    // A removed monitor may move a captured window. Its WinEvent hook follows it.
   }
   function ensureSurface() {
     if (overlay || process.platform !== 'win32' || !target || !active) return;
@@ -217,8 +209,6 @@ function createDesktopLaser({ app, BrowserWindow, ipcMain, screen, session, isOw
     current.setIgnoreMouseEvents(true, { forward: false });
     current.setFocusable(false);
     current.setAlwaysOnTop(true, 'screen-saver');
-    // Windows WDA_EXCLUDEFROMCAPTURE prevents a second copy of the trails in OBS
-    // or native display capture. Apply before this window can become visible.
     current.setContentProtection(true);
     current.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     current.webContents.on('will-navigate', event => event.preventDefault());
@@ -248,7 +238,6 @@ function createDesktopLaser({ app, BrowserWindow, ipcMain, screen, session, isOw
     if (payload.captureStarted === true) {
       active = Boolean(target);
       diagnostic('capture-state', { active, type: target?.type || 'none' });
-      // Prepare the hidden renderer before the first remote stroke arrives.
       try { ensureSurface(); } catch (error) { diagnostic('surface-create-failed', errorDetails(error)); destroySurface(); }
       return;
     }
@@ -284,8 +273,6 @@ function createDesktopLaser({ app, BrowserWindow, ipcMain, screen, session, isOw
     if (bounds && Date.now() - lastPacketAt < TRAIL_IDLE_MS) overlay.showInactive();
   });
   ipcMain.on('roomcast:desktop-laser-idle', event => {
-    // The canvas can report idle after a later packet is already in IPC transit;
-    // keep the main-process 1300 ms deadline authoritative.
     if (event.sender === overlay?.webContents && Date.now() - lastPacketAt >= TRAIL_IDLE_MS) hideSurface();
   });
   return {

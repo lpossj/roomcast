@@ -46,6 +46,7 @@ class NativeControl extends Emitter {
     if (this.closed) return;
     const { provider, peer, room, connectionId } = this;
     const secret = room.inviteSecret;
+    const offerTransit = Date.now() - incoming?.signature?.at;
     if (incoming) {
       if ((!room.isHost && room.recoveryCandidate !== provider) || !incoming.signature
         || !/^[a-f0-9-]{36}$/.test(connectionId)) throw new Error('原生协商请求无效。');
@@ -53,6 +54,7 @@ class NativeControl extends Emitter {
     }
     if (this.closed || room.closed || secret !== room.inviteSecret) return this.close();
     const endpoint = this.endpoint = nativeAvailable() ? new NativeEndpoint() : new BrowserControlEndpoint(room.controlIceServers);
+    if (incoming) endpoint.alignBrowser?.(this.metadata.networkCapabilities);
     const transport = endpoint.pc || endpoint;
     if (endpoint.pc) this.peerConnection = endpoint.pc;
     const outgoing = [];
@@ -67,7 +69,9 @@ class NativeControl extends Emitter {
       this.emit('connectionstatechange');
     });
     endpoint.onevent = value => {
-      if (value.event === 'data' && this.open) {
+      // Pion may deliver the host challenge before its open callback. The
+      // guest retains the proof until open, while the host still gates input.
+      if (value.event === 'data' && (this.open || !incoming)) {
         try { this.emit('data', util.unpack(value.bytes ?? decodeBytes(value.data))); } catch (error) { this.fail(error); }
       } else if (value.event === 'open') {
         this.open = true; this.emit('open');
@@ -79,6 +83,10 @@ class NativeControl extends Emitter {
     if (this.closed || secret !== room.inviteSecret) return this.close();
     this.signal(type.toUpperCase(), { sdp: { type, sdp }, signature, label, reliable: true,
       serialization: 'binary', metadata: this.metadata });
+    if (incoming && endpoint.waitForBrowser) {
+      // Older browsers don't echo receipt. Only use a bounded estimate for them.
+      endpoint.browserAnswerSent(offerTransit);
+    }
     signaled = true;
     for (const candidate of outgoing) this.signal('CANDIDATE', { candidate });
     for (const candidate of this.early.splice(0)) await endpoint.candidate(candidate);
@@ -95,8 +103,17 @@ class NativeControl extends Emitter {
       if (this.answerReceived || !payload.signature || !this.endpoint) throw new Error('房主未确认原生连接。');
       this.answerReceived = true;
       await signedDescription(this.room, this.peer, this.provider.id, this.connectionId, 'answer', payload.sdp?.sdp, payload.signature);
-      if (!this.closed) await this.endpoint.answer(payload.sdp.sdp);
+      if (this.closed) return;
+      if (this.endpoint.pc && /^a=x-roomcast-sync:1\r?$/m.test(payload.sdp.sdp)) {
+        // Echo only after verifying the signed answer. Old hosts ignore null candidates.
+        this.signal('CANDIDATE', { candidate: null, answerReceived: true });
+      }
+      await this.endpoint.answer(payload.sdp.sdp);
     } else if (type === 'CANDIDATE') {
+      if (payload.answerReceived === true && payload.candidate === null) {
+        this.endpoint?.alignBrowserReceipt?.();
+        return;
+      }
       if (this.endpoint) await this.endpoint.candidate(payload.candidate);
       else if (this.early.length < 128) this.early.push(payload.candidate);
     }
@@ -134,8 +151,6 @@ class NativeControl extends Emitter {
   }
 }
 
-// PeerJS 1.5.5 selects an incoming DataConnection by serialization. Keep its
-// standard binary wire envelope so old hosts can process an outdated invitation.
 export function installNativeControl(provider, room) {
   const Binary = provider._serializers.binary;
   provider._serializers.binary = function(peerId, peer, options) {

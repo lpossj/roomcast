@@ -9,8 +9,6 @@ export function normalizeWorkerOrigin(value) {
   return url.origin;
 }
 
-// A hidden saved key may only be reused for the same valid origin. Otherwise an
-// endpoint edit could forward a key the renderer is not allowed to read.
 export function normalizeRelaySettings(next = {}, previous = {}) {
   const endpoint = String(next.endpoint || '').trim().slice(0, 2048);
   const origin = normalizeWorkerOrigin(endpoint);

@@ -68,8 +68,6 @@ async function prepare() {
     }
     if (reusable) return;
   }
-  // No downloaded executable is silently used as a fallback. A missing toolchain
-  // is a build prerequisite failure, never an excuse to ship the Npcap binary.
   const localTools = path.join(root, 'runtime/build-tools');
   const localCargo = path.join(localTools, 'cargo/bin/cargo.exe');
   const useLocal = !process.env.CARGO && await fs.access(localCargo).then(() => true, () => false);
@@ -102,8 +100,6 @@ async function prepare() {
   const target = path.join(cache, 'cargo-target');
   const sourceConfig = path.join(source, '.cargo/config.toml');
   const vendorBackup = path.join(source, '.cargo/roomcast-vendor.toml');
-  // Offline source delivery uses vendor; the build cache uses Cargo's shorter
-  // registry paths so MSVC includes do not exceed its Windows path limit.
   await fs.rename(sourceConfig, vendorBackup).catch(error => { if (error.code !== 'ENOENT') throw error; });
   let protocEnv = {};
   if (!process.env.PROTOC) {
@@ -115,16 +111,13 @@ async function prepare() {
   const env = { ...process.env, ...protocEnv, YY_THUNKS: process.env.YY_THUNKS || thunksDirectory, VC_LTL: process.env.VC_LTL || vcDirectory, CARGO_TARGET_DIR: target, CARGO_NET_GIT_FETCH_WITH_CLI: 'true', ...(useLocal ? {
     CARGO_HOME: path.join(localTools, 'cargo'), RUSTUP_HOME: path.join(localTools, 'rustup'), RUSTUP_TOOLCHAIN: '1.95.0',
   } : {}) };
-  // Cargo retains the upstream lockfile; only the local pnet override updates it.
   await run(cargo, ['build', '--release', '-p', 'easytier', '--bin', 'easytier-core', '--no-default-features', '--features', 'tun,wireguard'], source, env);
   await fs.copyFile(path.join(target, 'release/easytier-core.exe'), path.join(output, 'easytier-core.exe'));
   await unzip(driverZip, path.join(work, 'driver'));
   await fs.copyFile(path.join(work, 'driver/wintun/bin/amd64/wintun.dll'), path.join(output, 'wintun.dll'));
   await fs.copyFile(path.join(work, 'driver/wintun/LICENSE.txt'), path.join(output, 'WINTUN-LICENSE.txt'));
   await fs.copyFile(path.join(source, 'LICENSE'), path.join(output, 'EASYTIER-LICENSE.txt'));
-  // Windows PowerShell 5.1 needs a BOM to read the shipped UTF-8 script reliably.
   await fs.writeFile(path.join(output, 'campus-supervisor.ps1'), '\ufeff' + (await fs.readFile(path.join(root, 'electron/campus-supervisor.ps1'), 'utf8')).replace(/^\ufeff/, ''));
-  // Supply corresponding dependency sources, patched code, lockfile and recipe.
   const vendorConfig = await run(cargo, ['vendor', '--locked', '--versioned-dirs', 'vendor'], source, env, true);
   await fs.mkdir(path.join(source, '.cargo'), { recursive: true });
   await fs.writeFile(sourceConfig, vendorConfig);
@@ -134,8 +127,6 @@ async function prepare() {
   await fs.copyFile(path.join(source, 'roomcast-compat-sources/YY-Thunks-1.1.7/LICENSE'), path.join(output, 'YY-THUNKS-LICENSE.txt'));
   await fs.copyFile(path.join(source, 'roomcast-compat-sources/VC-LTL5-5.2.2/LICENSE'), path.join(output, 'VC-LTL-LICENSE.txt'));
   await fs.writeFile(path.join(source, 'ROOMCAST-BUILD.txt'), `Roomcast EasyTier 2.6.4+roomcast.1, commit ${commit}\nModified: ${new Date().toISOString()}\nRPC listener removed; raw packet capture disabled; DHCP limited to configured subnet; upstream broad firewall rules disabled.\nWindows x64, Rust 1.95.0, MSVC Build Tools. Set PROTOC and PROTOC_INCLUDE to protobuf 26.0-rc1 bin/protoc.exe and include.\nSet YY_THUNKS to the extracted YY-Thunks 1.1.7 object directory and VC_LTL to the extracted VC-LTL 5.2.2 directory. Both upstream corresponding sources and licenses are supplied in roomcast-compat-sources.\nBuild: cargo build --release -p easytier --bin easytier-core --no-default-features --features tun,wireguard\nThe supplied source already contains the Roomcast patches. Do not reapply them.\nUse an ASCII build path because protobuf 26.0-rc1 cannot resolve non-ASCII Windows include paths.\nNo Npcap Packet.dll is included. Wintun's signed DLL uses its accompanying redistribution license.\n`);
-  // Upstream's source tree itself contains the same non-redistributed Npcap DLL.
-  // Exclude it and its unused import library from corresponding-source delivery.
   try {
     await run('tar.exe', ['-a', '-cf', path.join(output, 'sources.zip'), '--exclude=Packet.dll', '--exclude=Packet.lib', '-C', work, `EasyTier-${commit}`]);
   } finally {

@@ -43,15 +43,13 @@ export default function useAppearance() {
     run.apply = apply;
     playPop();
     try {
-      // Apply DOM theme tokens directly without View Transitions root snapshotting
-      // so live stage vector animations keep running smoothly at 60fps without freezing.
       apply();
       if (!reduced && current() && !document.hidden) {
         stopParticles.current = confetti(x, y);
         run.animation = fallbackReveal(x, y, radius);
         await run.animation.finished;
       }
-    } catch { /* The theme still commits when effects are interrupted. */ }
+    } catch {}
     finally {
       if (current()) {
         apply();

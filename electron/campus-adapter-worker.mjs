@@ -1,5 +1,3 @@
-// This is a loopback-only ICE adapter, not a public TURN service. Its relay
-// sockets can reach only this room's EasyTier subnet and existing UDP ACL.
 import { parentPort, workerData } from 'node:worker_threads';
 import { createServer } from 'turn-server';
 import dgram from 'node:dgram';
@@ -9,7 +7,6 @@ const prefix = address.slice(0, address.lastIndexOf('.') + 1);
 const allowed = peer => {
   if (typeof peer?.ip !== 'string' || !peer.ip.startsWith(prefix)) return false;
   const host = Number(peer.ip.slice(prefix.length));
-  // DHCP can use any host in the /24 after the configured address collides.
   return Number.isInteger(host) && host >= 1 && host <= 254 && peer.ip !== address;
 };
 const endpoint = peer => allowed(peer) && Number.isInteger(peer.port) && peer.port >= 50000 && peer.port <= 50255;

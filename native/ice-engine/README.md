@@ -1,25 +1,24 @@
 # Roomcast Windows 原生连接
 
-第四步从第三步候选 `1e5f4f3` 接入桌面客户端。Windows x64 包包含 `runtime/native-ice/RoomcastNativeIce.exe` 和依赖许可。普通 WebRTC 和 VDO 仍先尝试；仅对具备能力的桌面对端使用原生备用。开发环境可通过 `npm run prepare:native-ice` 编译，使用 PATH 中的 Go 或 `ROOMCAST_GO` 指向的 Go。依赖版本见本目录的 go.mod 和 go.sum。
+本地 Windows x64 直连包在构建时设置 `roomcastNetworkMode=physical-direct`。房间控制、屏幕音画各自进行 ICE 协商。桌面端通过主窗口 IPC 使用 `runtime/native-ice/RoomcastNativeIce.exe`，网页继续使用浏览器 WebRTC。邀请、签名校验和成员准入沿用房间协议。网站和信令的 HTTPS 连接由系统网络设置管理。
 
-## 房间控制
+## 直连条件
 
-Electron 主窗口通过受检查的 IPC 使用同一普通权限子进程。每个会话单独准备 UDP socket，STUN、ICE、DTLS 和 SCTP 复用同一个 mux。socket、接口枚举、STUN 解析均使用该会话的 Pion transport.Net。准备开始后异步观测最多三个已有 STUN 地址。ICE 对候选进行实际连通性确认，准备完成表示 socket 已分配。
+- 物理模式只使用已连接的硬件网卡。优先发送 UDP 主机候选，包括可路由的 IPv6 地址。每个 IPv4 socket 并发观测最多三个既有 STUN 服务，复用同一 socket 做 ICE 检查，对相同映射只发送一次。
+- 新版原生应答用可选的 `a=x-roomcast-setup` 标明准备耗时。发起端据此估计单程信令时间，协调两端向映射地址发起检查。旧应答沿用即时交换。最终结果取决于实际 ICE 检查。
+- 延后约 1.2 秒发送 TCP 监听候选，已建立的 UDP 连接无需再尝试 TCP。一端有可达的 TCP 监听地址时，另一端可主动连接。两端都在随机映射的 IPv4 NAT 后面且没有其他可达路径时，纯直连可能失败。
+- 初次应答后 5 秒仍在检查、已知候选对全部失败时提前报告，让上层执行已有的有限重试。房间控制仍须通过双向认证。
 
-桌面邀请可以携带 native=1。原生协商通过当前 PeerServer，offer 和 answer 的短时签名绑定到房间、双方信令身份、连接 ID 和 SDP。房主验证请求后才准备该会话。可靠有序 DataChannel 承载 PeerJS 既有二进制房间消息。房主继续做协议 2 的双向鉴权，房间服务决定成员准入。取消、离房和主窗口重载会释放会话。网页沿用普通控制路径。
+## 传输与诊断
 
-## 屏幕音画
+可靠有序的 DataChannel 承载房间消息。屏幕共享者和观看者各自使用一条仅限本机的 WebRTC 媒体桥连接 Chromium 和 Pion。Chromium 采集、编解码和播放。Go 转发协商的 VP8 或 H.264 视频、Opus 音频及对应时钟。
 
-共享者按本次开播声明原生能力。普通观看路线耗尽后，已登记的观看者可通过现有房间信令单独协商原生媒体。每端有一条对外 Pion 连接及一条限本机收发的 WebRTC 媒体桥。本机候选和对端候选分别交换，Chromium 保留采集轨道、编解码和播放界面。Go 转发 H.264 和 Opus 的 RTP，映射发送者报告中的 SSRC 并保留原始 RTP/NTP 时钟，转送关键帧请求。传输拥塞反馈单独约束本路共享者的视频编码码率。首帧由现有播放器观测。
+视频发送端按观看者的传输反馈调整编码预算，保留用户的码率上限。集中丢包时短暂停发该路视频，再请求关键帧。接收端限制同一网络包的重复请求，本机解码器持续缺同一包时请求新帧。
 
-## 诊断与交接
+在“设置 → 关于”导出诊断。查看 `nativeTransports` 的角色、状态、`physicalBinding`、`protocol`、`ipVersion`、往返时间和收发计数，结合入房时间线及首帧事件区分控制连通与实际播放。
 
-“设置 → 关于”导出的诊断修订为 `native-step4-20261120`。入房时间线的 `route=native`、`nativeTransports` 的角色和状态、`playback-native` 的开始和首帧完成事件可用于将控制、网络媒体和播放器对齐。控制记录与媒体记录独立；默认使用普通路线的会话可能没有原生记录。导出字段只保留本地会话 ID、阶段及网络计数。
+## 构建
 
-Pion WebRTC v4.2.26 的 [TrackLocalStaticRTP](https://pkg.go.dev/github.com/pion/webrtc/v4@v4.2.26#TrackLocalStaticRTP.WriteRTP) 提供压缩 RTP 转发，拥塞估计使用同版本示例依赖的 Pion GCC。
+用 Go 1.24 或更高版本，确保 `go` 在 PATH 中，或用 `ROOMCAST_GO` 指向可执行文件。运行 `npm run prepare:native-ice` 生成 Windows x64 引擎和依赖许可。完整直连包使用 `npm run release:physical`。
 
-## Windows 物理网卡直连
-
-用 `Roomcast.exe --physical-direct` 启动独立配置的房主，创建房间后分享手机网页邀请。Windows x64 引擎仅在操作系统标记为物理且已连接的网卡上建立 WebRTC 房间和媒体通道。UDP 按地址和接口索引绑定，TCP 在相应物理地址上监听。此启动方式使用纯直连，适用于当前网页与支持签名原生控制通道的桌面成员。网站和公共信令的 HTTPS 连接仍由系统网络设置管理。
-
-公网 IPv6 需要物理网卡启用 IPv6 并取得可路由的地址，双方还必须能通过 ICE 连通性检查。关闭这个房主即可结束会话。
+Pion ICE v4.4.8 主动 TCP 内部直接创建拨号器。构建脚本校验两个上游文件的 SHA-256，在临时模块中接入每个会话的接口绑定，再编译并清理。不会修改 Go 模块缓存。升级 ICE 时需要重新审查该钩子。直接运行 `go build` 不带此钩子，Windows 物理模式会关闭主动 TCP。

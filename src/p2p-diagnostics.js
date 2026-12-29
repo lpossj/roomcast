@@ -15,7 +15,6 @@ export function readP2pDiagnostics() {
   return structuredClone({ version: 1, connections: [...histories.values()] });
 }
 
-// Local, bounded, allowlisted diagnostics. No peer identities, SDP or ICE addresses.
 if (typeof window !== 'undefined') window.roomcastP2pDiagnostics = readP2pDiagnostics;
 
 export function recordP2pNetworkStats(pc, report, direction, policy = null, route = 'p2p') {
@@ -52,7 +51,6 @@ export function recordP2pNetworkStats(pc, report, direction, policy = null, rout
     let lossRate = null;
     if (stat.type === 'inbound-rtp' && delta.packetsReceived !== null && fresh
       && numeric(stat.packetsLost) !== null && previous.packetsLost !== null) {
-      // Late recovery can lower cumulative loss; it is not new packet loss.
       const lost = Math.max(0, stat.packetsLost - previous.packetsLost);
       if (delta.packetsReceived + lost > 0) lossRate = lost / (delta.packetsReceived + lost);
     } else if (freshRemote && numeric(remote.fractionLost) !== null) {
@@ -71,8 +69,6 @@ export function recordP2pNetworkStats(pc, report, direction, policy = null, rout
         `${key}Ms`, delta.jitterBufferEmittedCount > 0 && delta[key] !== null
           ? delta[key] * 1000 / delta.jitterBufferEmittedCount : null,
       ])),
-      // Source counters distinguish a capture pause from encoding/pacing and
-      // receiver stalls. Missing/reset counters remain unknown, never zero.
       source: source ? { ...Object.fromEntries(['width', 'height', 'frames', 'framesPerSecond']
         .map(key => [key, numeric(source[key])])), deltaFrames: sourceDelta } : null,
       codec: report.get(stat.codecId)?.mimeType ?? null,
@@ -108,7 +104,6 @@ export function recordP2pNetworkStats(pc, report, direction, policy = null, rout
   let history = histories.get(state.id);
   if (!history) history = { connection: state.id, direction, route, samples: [] };
   if (route === 'native') {
-    // Preserve the clocks and freeze counters from startup across a long watch.
     history.startupSamples ??= [];
     if (history.startupSamples.length < 16) history.startupSamples.push(sample);
   }

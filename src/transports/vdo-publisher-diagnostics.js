@@ -1,4 +1,3 @@
-// Read-only sender diagnostics. Never retain raw stats, ICE addresses, or invite data.
 const SAMPLE_INTERVAL_MS = 2000;
 const MAX_SAMPLES = 300;
 const number = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -8,7 +7,7 @@ const counters = ['bytesSent', 'framesEncoded', 'qpSum', 'totalEncodeTime', 'key
 
 function trackDetails(track) {
   let settings;
-  try { settings = track.getSettings(); } catch { /* Track may have ended. */ }
+  try { settings = track.getSettings(); } catch {}
   return {
     ...pickNumbers(settings, ['width', 'height', 'frameRate']),
     contentHint: track.contentHint || '',
@@ -20,18 +19,13 @@ export function createVdoPublisherDiagnostics({
   getConnections,
   sourceStream,
   isolatedStream,
-  schedule = setTimeout,
-  cancel = clearTimeout,
-  now = Date.now,
   onVideoStats,
 }) {
   const samples = [];
   const connections = new WeakMap();
   let nextConnectionId = 1;
   let timer = null;
-  let started = false;
   let stopped = false;
-  let collecting = null;
 
   const readConnection = async pc => {
     let previous = connections.get(pc);
@@ -45,7 +39,7 @@ export function createVdoPublisherDiagnostics({
       if (stopped) return null;
       result.senders = pc.getSenders().filter(sender => sender.track?.kind === 'video').map(sender => {
         let params;
-        try { params = sender.getParameters(); } catch { /* Missing is not a default value. */ }
+        try { params = sender.getParameters(); } catch {}
         return {
           track: trackDetails(sender.track),
           degradationPreference: params?.degradationPreference ?? null,
@@ -86,24 +80,21 @@ export function createVdoPublisherDiagnostics({
         };
       });
       previous.outbound = nextOutbound;
-      if (!stopped && pc.connectionState === 'connected' && onVideoStats) {
+      if (!stopped && pc.connectionState === 'connected') {
         result.frameBalance = await onVideoStats(pc, result.outbound);
       }
       result.status = 'ok';
     } catch {
-      // A closing or unsupported connection must not affect publishing or other viewers.
       previous.outbound.clear();
       result.status = 'unavailable';
     }
     return result;
   };
 
-  const sample = () => {
-    if (stopped) return Promise.resolve();
-    if (collecting) return collecting;
-    collecting = (async () => {
+  async function tick() {
+    try {
       const entry = {
-        at: now(),
+        at: Date.now(),
         source: sourceStream.getVideoTracks().map(trackDetails),
         isolated: isolatedStream.getVideoTracks().map(trackDetails),
         connections: await Promise.all(getConnections().slice(0, 9).map(readConnection)),
@@ -111,31 +102,17 @@ export function createVdoPublisherDiagnostics({
       if (stopped) return;
       samples.push(entry);
       if (samples.length > MAX_SAMPLES) samples.shift();
-    })().catch(() => {
-      // Diagnostics are optional and must never reject into the media lifecycle.
-    }).finally(() => { collecting = null; });
-    return collecting;
-  };
-
-  const tick = async () => {
-    timer = null;
-    await sample();
-    if (!stopped) timer = schedule(tick, SAMPLE_INTERVAL_MS);
-  };
+    } catch {}
+    if (!stopped) timer = setTimeout(tick, SAMPLE_INTERVAL_MS);
+  }
 
   return {
-    start() {
-      if (started || stopped) return;
-      started = true;
-      void tick();
-    },
-    sample,
+    start() { void tick(); },
     snapshot: () => structuredClone({ version: 1, intervalMs: SAMPLE_INTERVAL_MS, stopped, samples }),
     stop() {
       stopped = true;
-      if (timer !== null) cancel(timer);
-      timer = null;
-      sourceStream = isolatedStream = getConnections = null;
+      clearTimeout(timer);
+      sourceStream = isolatedStream = getConnections = onVideoStats = null;
     },
   };
 }

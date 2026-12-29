@@ -53,7 +53,6 @@ export default function useRoomVoice({ room, selfId, socket, config, devicePrefe
     const service = new RoomVoice({ socket, selfId, iceServers: config?.controlIceServers || config?.iceServers,
       onSpeaking: reportSpeaking, onError: setError });
     mesh.current = service;
-    // Retry only when a connection failed or a member/profile changed; no capture retries.
     const retry = setInterval(() => service.update(service.room, service.localStream), 5000);
     return () => { clearInterval(retry); service.close(); if (mesh.current === service) mesh.current = null; };
   }, [roomId, selfId, socket, supported]);
@@ -74,7 +73,6 @@ export default function useRoomVoice({ room, selfId, socket, config, devicePrefe
   }, [socket, roomId, selfId, room]);
   useEffect(() => {
     if (!supported || !roomId || !socket?.connected || !selfId) return undefined;
-    // Publish only after capture succeeds; testing alone never opens the room mic.
     let cancelled = false;
     const enabled = !!(microphone && stream);
     if (enabled === announcedMicrophone) return undefined;

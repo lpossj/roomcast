@@ -2,12 +2,8 @@ import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-// package.json stays the single version source; the renderer only receives it read-only.
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 
-// Keep the desktop server implementation intact while sharing its room rules with web hosts.
-// The rewrite is textual, so it must fail the build instead of silently shipping node:crypto
-// (which would only break at runtime in the browser) when server/rooms.mjs is reformatted.
 const browserRoomCrypto = {
   name: 'browser-room-crypto',
   transform(source, id) {
@@ -22,7 +18,6 @@ const browserRoomCrypto = {
   },
 };
 export default defineConfig({
-  // One build serves both loopback desktop and a static site under /roomcast/.
   base: './',
   plugins: [react(), browserRoomCrypto],
   define: { __ROOMCAST_VERSION__: JSON.stringify(version) },

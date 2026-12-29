@@ -31,9 +31,6 @@ function verifyNativeMedia(root, version) {
   console.log(`[native-media] Verified ${Object.keys(manifest.files).length} pinned source/runtime files.`);
 }
 
-// Packaging leaves an `ns<random>.tmp` working directory (~0.5-1.2 GB) in %TEMP% whenever a
-// build is interrupted. Clear the abandoned ones before starting another build so repeated
-// packaging cannot quietly fill the disk. Cleanup must never fail the build.
 async function cleanAbandonedBuildScratch() {
   try {
     const { cleanBuildScratch } = await import(pathToFileURL(path.join(__dirname, 'clean-build-scratch.mjs')).href);
@@ -51,7 +48,6 @@ exports.default = async function beforePack(context) {
     throw new Error('Roomcast 当前发布目标仅支持 Windows x64；无法准备内置 OBS Runtime。');
   }
   await cleanAbandonedBuildScratch();
-  require('./build-update-launcher.cjs');
   for (const [name, args] of [
     ['prepare-native-ice.mjs', []],
     ['prepare-easytier.mjs', []],
@@ -67,8 +63,6 @@ exports.default = async function beforePack(context) {
       child.once('exit', code => code === 0 ? resolve() : reject(new Error(`${name} 准备失败：${code}`)));
     });
   }
-  // Keep complete corresponding sources beside the distributables, not inside
-  // every installed client. The runtime cache and its trust manifest stay intact.
   const root = path.resolve(__dirname, '..');
   const version = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
   verifyNativeMedia(root, version);

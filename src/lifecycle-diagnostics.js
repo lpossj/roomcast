@@ -1,5 +1,4 @@
 import { NETWORK_FEATURES } from '../server/network-capabilities.mjs';
-// Local, bounded metadata only. Do not accept error text, invites or peer identifiers.
 const operations = new Set(['join', 'create', 'create-prepare', 'create-local', 'create-signal', 'leave', 'control', 'room-recovery', 'capture', 'playback',
   'playback-local', 'playback-answer', 'playback-ice', 'playback-frame', 'playback-recovery', 'playback-restart-answer', 'playback-native', 'playback-campus']);
 const phases = new Set(['started', 'completed', 'cancelled', 'failed', 'rejected', 'skipped']);
@@ -27,7 +26,6 @@ const campusStages = new Set(['runtime-integrity', 'network-conflict', 'session-
 const campusCodes = new Set(['EACCES', 'EPERM', 'ENOENT', 'EADDRINUSE', 'EADDRNOTAVAIL', 'ETIMEDOUT', 'ERR_WORKER_PATH', 'ERR_MODULE_NOT_FOUND']);
 let sequence = 0;
 
-// A new guest UUID per join, shared only with its host. Old peers need no metadata.
 export function createJoinTrace(role, purpose, remoteId) {
   const id = typeof remoteId === 'string' && joinId.test(remoteId) ? remoteId : crypto.randomUUID();
   const started = performance.now();
@@ -46,7 +44,6 @@ export function createJoinTrace(role, purpose, remoteId) {
   };
 }
 
-// Experimental control ICE evidence: counters/state only, never SDP or IPs.
 export function recordEnhancedIce(id, value) {
   if (!/^[a-f0-9-]{36}$/.test(id)) return;
   const counts = Object.fromEntries(['generation', 'ordinary', 'observed', 'generated', 'dispatched', 'dispatchRejected',
@@ -123,7 +120,7 @@ export function recordNativeTransport(id, role, message) {
   if (['prepared','open','local-answer','closed','error'].includes(message.event)) entry[message.event] = true;
   if (['new','connecting','connected','disconnected','failed','closed'].includes(message.state)) entry.state = message.state;
   if (message.event === 'stats') {
-    for (const key of ['ordinary','observations','predicted','accepted','rejected','rttMs','mediaBytesSent','mediaBytesReceived']) {
+    for (const key of ['ordinary','observations','predicted','accepted','rejected','rttMs','bytesSent','bytesReceived','availableBitrate','mediaBytesSent','mediaBytesReceived']) {
       if (Number.isFinite(message[key]) && message[key] >= 0) entry[key] = message[key];
     }
     if (message.protocol === 'udp' || message.protocol === 'tcp') entry.protocol = message.protocol;
@@ -136,7 +133,7 @@ export function recordNativeTransport(id, role, message) {
 }
 
 export function getLifecycleDiagnostics(version = '') {
-  return { schema: 3, revision: 'step4-acceptance-fixes-20261120', playbackRevision: 'step4-playback-20261121',
+  return { schema: 3, revision: 'p2p-20261212', playbackRevision: 'p2p-20261212',
     version: /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version) ? version : '',
     exportedAt: new Date().toISOString(), entries: entries.map(entry => ({ ...entry })),
     nativeTransports: [...nativeTransports.values()].map(item => ({ ...item })),

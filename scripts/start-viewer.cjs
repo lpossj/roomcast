@@ -27,8 +27,6 @@ const childEnv = {
   ROOMCAST_ALLOW_PARALLEL_INSTANCE: '1',
   ROOMCAST_VIEWER_INSTANCE: '1',
 };
-// The app already asks Windows for a free local service port when PORT is absent.
-// Do not inherit a development PORT/HOST into the viewer instance.
 delete childEnv.PORT;
 delete childEnv.HOST;
 

@@ -1,6 +1,8 @@
-# Roomcast 0.14.4-beta.8
+# Roomcast 0.14.5-beta.9
 
-当前本地 Windows 成品与线上电脑/手机网页为 0.14.4-beta.9：默认按需 EasyTier 备用、实际连接路线标签和创建等待优化。变更及未实测范围见 [beta.9 说明](docs/RELEASE_NOTES-0.14.4-beta.9.md)。Windows beta.9 尚未上传 GitHub；已有公开客户端见 [beta.8 Release](https://github.com/lpossj/roomcast/releases/tag/v0.14.4-beta.8)。
+本地 Windows x64 直连版使用物理网卡，优先通过 UDP 传输。UDP 受限且一侧 TCP 地址可达时，客户端会自动尝试 ICE-TCP。两侧都在随机端口 NAT 后面时，可路由的 IPv6 仍可能直接连通。网络禁止对端互访且没有可达路径时，直连会失败。
+
+用 `npm run release:physical` 打包此模式。编译原生引擎和诊断方法见[原生连接说明](native/ice-engine/README.md)。本地版本号仅标识这份源码和 Windows 包。线上网页与公开发布记录单独维护。
 
 Windows 10/11 x64 的 Electron 屏幕共享与文字聊天软件。每个房间最多 10 人，可多人同时共享。
 
@@ -10,7 +12,7 @@ Roomcast 只面向合法、知情同意的屏幕共享与聊天。使用前请�
 
 [下载](https://github.com/lpossj/roomcast/releases/tag/v0.14.4-beta.8) · [发布说明](docs/RELEASE_NOTES-0.14.4-beta.8.md) · [发布流程](docs/RELEASING.md) · [版本策略](docs/VERSIONING.md) · [更新日志](CHANGELOG.md) · [问题反馈](https://github.com/lpossj/roomcast/issues)（也可发邮件：2106841308@qq.com / z2106841308@163.com） · [安全报告](SECURITY.md)
 
-Roomcast 当前媒体架构是：
+Windows 物理网卡直连版使用 Pion 连接，控制和画面分别协商。下面的 VDO 和中继说明适用于启用相应路线的常规构建。
 
 ```text
 原生 Roomcast P2P (t=0)
@@ -34,7 +36,7 @@ OBS Studio 32.1.2 只作为可选的 **固定帧率 Capture Layer**。OBS 负责
 4. 好友可运行 Roomcast 并打开 `roomcast://` 邀请，也可以直接打开房间的 HTTPS 网页链接。
 5. 点击“共享屏幕”，选择 OBS 或原生采集、显示器/窗口、分辨率、FPS、目标码率以及音频选项。
 
-Cloudflare TURN 是可选的最终媒体兜底。配置 TURN 后，Roomcast 会先在 t=0 立即尝试原生 P2P；VDO.Ninja direct-only viewer 默认延迟 3 秒启动，P2P 提前明确失败则立即启动 VDO。只有两条直连都没有建立可播放画面时，才允许进入 TURN relay-only。TURN Worker 配置见 `docs/Cloudflare-TURN部署.md`。
+常规构建的可选 TURN Worker 配置见 `docs/Cloudflare-TURN部署.md`。物理直连版沿用原有直连模式，不自动开通外部中继。
 
 ## 当前关键架构约束
 

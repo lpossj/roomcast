@@ -1,6 +1,6 @@
 {
   "name": "roomcast",
-  "version": "0.14.5-beta.8",
+  "version": "0.14.5-beta.9",
   "description": "同屏Roomcast屏幕共享工具",
   "author": "D4Y0 / Roomcast",
   "license": "Apache-2.0",
@@ -90,13 +90,6 @@
           "campus-supervisor.ps1",
           "SOURCE-NOTICE.txt",
           "*-LICENSE.txt"
-        ]
-      },
-      {
-        "from": "runtime/update-launcher",
-        "to": "runtime/update-launcher",
-        "filter": [
-          "RoomcastUpdateLauncher.exe"
         ]
       },
       {

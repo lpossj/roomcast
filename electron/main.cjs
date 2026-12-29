@@ -1,5 +1,5 @@
 const mainStartedAt = Date.now();
-const { app, BrowserWindow, ipcMain, session, protocol, dialog, desktopCapturer, safeStorage, clipboard, ClipboardItem, screen, nativeImage, systemPreferences, net, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, session, protocol, dialog, desktopCapturer, safeStorage, clipboard, ClipboardItem, screen, nativeImage, systemPreferences } = require('electron');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -41,13 +41,7 @@ let captureSelection = null;
 let quitting = false;
 let privateSession;
 let workerFetch;
-// Every exit path retains bounded cleanup without waiting for the renderer.
 const EXIT_GRACE_MS = 5000;
-// Automatic update state. The updater window outlives the main window, so both are
-// tracked here, and `updaterState` is the single source of truth the progress UI reads
-// (the window may load after the download already started).
-let updaterWindow = null;
-let updaterState = { status: 'idle' };
 const audioCaptures = new Map();
 let LoopbackCapture;
 let obsCaptureEngine = null;
@@ -227,7 +221,6 @@ function quitAfterCleanup() {
   quitting = true;
   try { desktopLaser?.stop(); } catch {}
   const finish = () => {
-    // Electron redirects process.exit to app.exit, which may block on Chromium.
     if (typeof process.reallyExit === 'function') process.reallyExit(0);
     else process.kill(process.pid, 'SIGTERM');
   };
@@ -251,7 +244,6 @@ function quitAfterCleanup() {
     try { contents.send('roomcast:room-closing'); } catch { finishNotice(); }
   });
   try { stopAllAudioCaptures(); } catch {}
-  // Cancel a hung OBS startup/enumeration instead of queuing cleanup behind it.
   void Promise.allSettled([
     Promise.resolve().then(async () => {
       await closeObsCaptureEngine({ cancelPending: true });
@@ -281,7 +273,6 @@ function inviteFrom(args) {
         && (!relay || /^[A-Za-z0-9_-]{1,6000}$/.test(relay))
         && (!url.searchParams.has('campus') || /^[A-Za-z0-9_-]{43}$/.test(campus || ''))
         && (!signal || /^https:\/\/[^\s]+$/i.test(signal))) {
-        // Preserve the same supported fields as an invite pasted into the renderer.
         const params = new URLSearchParams({ secret });
         for (const [key, value] of [['relay', relay], ['campus', campus], ['signal', signal]]) {
           if (value) params.set(key, value);
@@ -293,8 +284,6 @@ function inviteFrom(args) {
   return '';
 }
 let pendingInvite = inviteFrom(process.argv);
-// Normal beta launches use the user's own Roomcast profile. Only an explicitly
-// requested secondary instance gets a separate profile.
 const physicalDirect = process.platform === 'win32' && process.arch === 'x64' &&
   (require('../package.json').roomcastNetworkMode === 'physical-direct' ||
    process.argv.includes('--physical-direct') || process.env.ROOMCAST_PHYSICAL_DIRECT === '1');
@@ -326,11 +315,7 @@ const activeHardwareAcceleration = initialGpuPreferences.hardwareAcceleration;
 if (!activeHardwareAcceleration) {
   app.disableHardwareAcceleration();
 }
-// Keep Chromium's mDNS host-candidate privacy and hardware video decoding defaults.
-// Roomcast falls back at the affected stream/encoder instead of weakening every PC.
 app.commandLine.appendSwitch('force-color-profile', 'srgb');
-// Development-only dual-instance support. Normal launches still keep the
-// single-instance lock; start:viewer opts out after moving to an isolated profile.
 const allowParallelInstance = process.env.ROOMCAST_ALLOW_PARALLEL_INSTANCE === '1';
 const locked = allowParallelInstance || app.requestSingleInstanceLock();
 if (!locked) app.quit();
@@ -427,10 +412,6 @@ else {
       };
       const windowStatePath = path.join(app.getPath('userData'), 'window-state.json');
       const preferencesPath = path.join(app.getPath('userData'), 'preferences.bin');
-      // Theme settings are intentionally stored separately from encrypted general
-      // preferences.  They are non-sensitive UI values and need to survive both
-      // packaged and development launches even when a different Chromium profile
-      // is used or safeStorage is temporarily unavailable.
       const themePreferencesPath = path.join(app.getPath('userData'), 'theme-preferences.json');
       const legacyThemePreferencesPath = path.join(rootDir, 'theme-preferences.json');
       const preferenceKeys = new Set(['shareSettings', 'relaySettings', 'audioDevices', 'playbackVolume', 'nickname', 'server', 'autoCheckUpdates', 'dismissedUpdateVersion', 'avatar', 'voiceSettings', 'panelWidths', 'appearance', 'gpuSettings']);
@@ -456,7 +437,6 @@ else {
       } catch { }
       const savePreferences = () => {
         const encoded = JSON.stringify(preferences);
-        // Keep the existing settings budget in addition to the supported avatar.
         if (encoded.length > 65536 + 170000 || !safeStorage.isEncryptionAvailable()) return false;
         try {
           fs.mkdirSync(path.dirname(preferencesPath), { recursive: true });
@@ -481,19 +461,12 @@ else {
       const migration = migratePreferences(preferences);
       preferences = migration.preferences;
       if (migration.changed) savePreferences();
-      // One-time migration from the legacy encrypted store, then keep the
-      // dedicated theme file authoritative for future launches.
       if (!themePreferences.themeMode && (preferences.themeMode === 'windows' || preferences.themeMode === 'custom')) themePreferences.themeMode = preferences.themeMode;
       if (!themePreferences.themeColor && normalizeTitlebarColor(preferences.themeColor)) themePreferences.themeColor = normalizeTitlebarColor(preferences.themeColor);
       themePreferences.themeMode = themePreferences.themeMode === 'windows' ? 'windows' : 'custom';
       themePreferences.themeColor = normalizeTitlebarColor(themePreferences.themeColor) || DEFAULT_TITLEBAR_COLOR;
       saveThemePreferences();
 
-      // On a clean Windows PC Chromium may cache its first camera-device list
-      // before OBS Virtual Camera exists. Roomcast defaults to OBS capture, so
-      // repair the existing V4 dual COM registration before BrowserWindow (and
-      // therefore the renderer's first enumerateDevices()) is created. Users
-      // who explicitly saved native capture are not prompted for OBS setup.
       const preferredCaptureBackend = preferences?.shareSettings?.captureBackend === 'native' ? 'native' : 'obs';
       networkPermissions = createNetworkPermissions({ app, runtimeRoot: runtimePaths.runtimeRoot });
       const networkSetupScript = await networkPermissions.prepare();
@@ -511,8 +484,6 @@ else {
         try {
           startupRegistration = registrationStatus();
         } catch (error) { logBootstrapFailure(error); }
-        // An unreadable registration is unknown, not missing. Do not escalate
-        // privileges merely because a security product blocked a query.
         if (startupRegistration && !startupRegistration.roomcastReady) {
           const bootstrapEngine = new ObsFixedFpsEngine({
             runtimeRoot: runtimePaths.runtimeRoot,
@@ -536,9 +507,6 @@ else {
             startupMark(bootstrapRegistration?.installedByRoomcast ? 'obs-vcam-prewindow-installed' : 'obs-vcam-prewindow-ready');
           } catch (error) {
             networkPermissions.record('obs-registration', 'failed', error.code);
-            // Do not block Roomcast itself when UAC is cancelled or registration
-            // fails. Native capture must still open; the OBS start path will
-            // surface the concrete registration error if the user selects OBS.
             logBootstrapFailure(error);
           } finally {
             if (networkSetupBundled) await networkPermissions.complete('bundled-registration-finished');
@@ -571,8 +539,6 @@ else {
             symbolColor: titlebarSymbolColor(initialTitlebarColor),
             height: TITLEBAR_HEIGHT,
           },
-          // Keep Windows' active-window border neutral. The themed title bar is
-          // controlled independently by titleBarOverlay below/at runtime.
           accentColor: false,
         } : {}),
         show: false,
@@ -591,11 +557,6 @@ else {
       const { startServer } = await import(pathToFileURL(path.join(__dirname, '..', 'server', 'index.mjs')).href);
       const { normalizeWorkerOrigin, normalizeRelaySettings } = await import(pathToFileURL(path.join(__dirname, 'worker-origin.mjs')).href);
       startupMark('service-import-end');
-      // The desktop UI is a local service. Let Windows assign a free port unless
-      // an explicit PORT is supplied for development or automated testing.
-      // This prevents another Roomcast/Node process on 3210 from blocking startup.
-      // A per-process token authenticates privileged local coordinator sockets.
-      // It is stored only in this non-persistent Electron session as an HttpOnly cookie.
       const localCoordinatorToken = randomUUID();
       service = await startServer({
         rootDir,
@@ -612,7 +573,6 @@ else {
         path: '/',
       });
       startupMark('service-ready');
-      // No persist: prefix: chat DOM, browser storage and network cache stay in memory.
       const trusted = url => { try { return new URL(url).origin === service.url; } catch { return false; } };
       desktopLaser = createDesktopLaser({ app, BrowserWindow, ipcMain, screen, session, isOwner: event => ownsWindowEvent(event, window, trusted) });
       webInvite = createWebInvite({
@@ -688,12 +648,10 @@ else {
         quitAfterCleanup();
         try { writeWindowState(); } catch {}
       };
-      // Windows can wait for an unresponsive renderer before emitting `close`.
-      // Handle native close requests directly, including the titlebar X/Alt+F4.
       if (process.platform === 'win32') {
-        window.hookWindowMessage(0x0010, closeWindow); // WM_CLOSE
-        window.hookWindowMessage(0x0112, wParam => { // WM_SYSCOMMAND
-          if ((wParam.readUInt32LE(0) & 0xfff0) === 0xf060) closeWindow(); // SC_CLOSE
+        window.hookWindowMessage(0x0010, closeWindow);
+        window.hookWindowMessage(0x0112, wParam => {
+          if ((wParam.readUInt32LE(0) & 0xfff0) === 0xf060) closeWindow();
         });
       }
       window.on('close', closeWindow);
@@ -721,8 +679,6 @@ else {
           symbolColor: titlebarSymbolColor(color),
           height: TITLEBAR_HEIGHT,
         });
-        // Do not tint the outer Windows border with the Roomcast theme color.
-        // Only the title-bar overlay follows the theme.
         window.setAccentColor(false);
       });
       ipcMain.handle('roomcast:copy-text', (event, value) => {
@@ -745,8 +701,6 @@ else {
         }
         catch (error) {
           networkPermissions?.record('campus', 'failed', error.campusFailure?.stage || error.code);
-          // IPC exception serialization discards custom Error fields. Return only
-          // the bounded diagnostic fields, never command lines, paths or secrets.
           return { failure: error.campusFailure || { stage: 'unknown', code: '' } };
         }
       });
@@ -804,212 +758,25 @@ else {
       window.on('restore', sendWindowActivity);
       window.on('show', sendWindowActivity);
       window.on('hide', sendWindowActivity);
-      // Update check and automatic update. Chromium's network stack is used instead of
-      // Node's fetch so the request follows the Windows proxy and certificate
-      // configuration; the renderer never supplies a URL, it only names an asset from the
-      // result main already holds.
-      //
-      // The automatic path keeps the two halves deliberately apart: update-check.mjs
-      // verifies the download, update-install.mjs refuses to touch the installed program
-      // unless that verification happened. Nothing on disk changes before this process is
-      // about to exit.
-      // The updater window outlives the main window, so neither check may touch a destroyed
-      // window: reading `webContents` off a destroyed BrowserWindow throws, which would make
-      // every updater-window call (status/retry/open page) fail once the main window is gone.
       const owns = (event, candidate) => ownsWindowEvent(event, candidate, trusted);
       require('./share-wake-lock.cjs').installShareWakeLock({ ipcMain, owns, window });
       require('./native-ice.cjs').installNativeIce({ ipcMain, owns, window, runtimeRoot: runtimePaths.runtimeRoot, physicalDirect });
-      const requireOwner = (event, reason) => {
-        if (!owns(event, window) && !owns(event, updaterWindow)) throw new Error(reason);
-      };
       const requireMainWindow = (event, reason) => {
         if (!owns(event, window)) throw new Error(reason);
       };
-      const loadUpdateCheck = () => import(pathToFileURL(path.join(__dirname, 'update-check.mjs')).href);
-      const loadUpdateInstall = () => import(pathToFileURL(path.join(__dirname, 'update-install.mjs')).href);
-      // A replacement that fails after this process is gone cannot report itself, so the
-      // apply script leaves a marker the next launch reads back (see update-last-failure).
-      const updateFailureMarkerPath = path.join(app.getPath('userData'), 'update-failed.txt');
-      let updateChecker = null;
-      let lastUpdateCheck = null;
-      let updatePipeline = null;
-      let updateStarting = false;
-      const ensureUpdateChecker = async () => {
-        if (!updateChecker) {
-          const { createUpdateChecker } = await loadUpdateCheck();
-          updateChecker = createUpdateChecker({
-            currentVersion: app.getVersion(),
-            fetchImpl: (url, options) => net.fetch(url, options),
-          });
-        }
-        return updateChecker;
-      };
-      const describeTarget = async () => {
-        const { describeInstallTarget } = await loadUpdateInstall();
-        return describeInstallTarget({
-          platform: process.platform,
-          isPackaged: app.isPackaged,
-          execPath: process.execPath,
-          portableExecutableFile: process.env.PORTABLE_EXECUTABLE_FILE,
-          // Authoritative: the asar this process actually loaded its code from.
-          appPath: app.getAppPath(),
-        });
-      };
-      const publishUpdaterState = () => {
-        if (updaterWindow && !updaterWindow.isDestroyed()) updaterWindow.webContents.send('roomcast:update-state', updaterState);
-      };
-      const setUpdaterState = patch => {
-        updaterState = { ...updaterState, ...patch };
-        publishUpdaterState();
-      };
-      const createUpdaterWindow = () => {
-        if (updaterWindow && !updaterWindow.isDestroyed()) return updaterWindow;
-        updaterWindow = new BrowserWindow({
-          width: 560, height: 360, resizable: false, minimizable: false, maximizable: false,
-          title: '正在更新 Roomcast', backgroundColor: '#11151c', show: false, autoHideMenuBar: true, useContentSize: true,
-          webPreferences: { session: privateSession, preload: path.join(__dirname, 'updater-preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, allowRunningInsecureContent: false, backgroundThrottling: false },
-        });
-        // Automated update checks drive this window through remote debugging; in test mode it
-        // stays hidden exactly like the main window, so a scripted run never steals focus.
-        const showUpdaterWindow = () => {
-          if (updaterWindow && !updaterWindow.isDestroyed()) updaterWindow.show();
-        };
-        updaterWindow.once('ready-to-show', showUpdaterWindow);
-        updaterWindow.on('closed', () => { updaterWindow = null; });
-        // The main window is already gone, so this window must become visible even if the
-        // page cannot be loaded; otherwise the app would keep running with no UI at all.
-        updaterWindow.webContents.on('did-fail-load', showUpdaterWindow);
-        setTimeout(showUpdaterWindow, 3000);
-        updaterWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-        updaterWindow.webContents.on('will-navigate', event => event.preventDefault());
-        void updaterWindow.loadURL(`${service.url}/updater.html`).catch(() => { });
-        return updaterWindow;
-      };
-      // The replacement needs this process to be gone. The main window normally closes
-      // immediately (the renderer finishes its room handover first), but a stuck handover
-      // must not stall a deliberately automatic update forever.
-      const waitForMainWindowClose = async (timeoutMs = 25000) => {
-        const deadline = Date.now() + timeoutMs;
-        while (Date.now() < deadline) {
-          if (!window || window.isDestroyed()) return true;
-          await new Promise(resolve => setTimeout(resolve, 250));
-        }
-        return !window || window.isDestroyed();
-      };
-      const runUpdatePipeline = async ({ target, asset, version, checksumUrl }) => {
-        let plan = null;
-        let workDir = '';
-        try {
-          const installer = await loadUpdateInstall();
-          workDir = installer.updateWorkRoot();
-          const downloadDir = path.join(workDir, 'download');
-          await fs.promises.mkdir(downloadDir, { recursive: true });
-          const destination = path.join(downloadDir, path.basename(asset.name));
-          const checker = await ensureUpdateChecker();
-          setUpdaterState({ status: 'running', phase: 'connecting', version, asset: asset.name, received: 0, total: Number(asset.size) || 0, done: 0, files: 0, error: '' });
-          const downloaded = await checker.download(asset, destination, checksumUrl, progress => {
-            setUpdaterState({ phase: progress.phase, received: progress.received, total: progress.total });
-          });
-          setUpdaterState({ phase: 'extracting', done: 0, files: 0 });
-          plan = await installer.prepareUpdateInstall({
-            target,
-            download: downloaded,
-            pid: process.pid,
-            // A portable build runs as launcher.exe -> inner Roomcast.exe, and the launcher
-            // keeps the downloaded EXE locked until it exits (portable.nsi ExecWait).
-            parentPid: target.kind === 'portable-exe' ? process.ppid : 0,
-            failureMarkerPath: updateFailureMarkerPath,
-            version,
-            workDir,
-            onProgress: progress => setUpdaterState({ phase: 'extracting', done: progress.done, files: progress.total }),
-          });
-          setUpdaterState({ phase: 'closing' });
-          // Room ownership migration must not be abandoned: if the renderer refused or never
-          // answered the close handshake, cancel the update instead of forcing the app down.
-          if (!await waitForMainWindowClose()) {
-            throw Object.assign(new Error('程序还没有退出（房间迁移可能未完成），已取消自动更新，当前安装未被修改。可点"重试"，或手动退出程序后再更新。'), { code: 'close' });
-          }
-          const started = installer.startUpdateWorker(plan, {
-            onError: error => setUpdaterState({ status: 'failed', phase: 'failed', error: `无法启动更新程序：${error?.message || error}` }),
-          });
-          if (!started.pid) throw new Error('无法启动更新程序，更新已取消，当前安装未被修改。');
-          // A pid alone is not proof the worker runs: if it never writes its first log line,
-          // quitting here would leave the user with a closed app and no replacement at all.
-          if (!await installer.waitForUpdateWorkerStart(plan.logPath)) {
-            throw new Error('更新程序没有开始运行，已取消自动更新，当前程序未被修改。可重试，或手动下载安装包。');
-          }
-          // Only now is it true that the app is going down for the replacement.
-          setUpdaterState({ phase: 'restarting' });
-          // Let the UI paint the final state before this process disappears.
-          setTimeout(() => app.quit(), 900);
-        } catch (error) {
-          // Nothing outside the work directory was modified yet: drop it and report. This
-          // must run even when the failure happened before the plan existed, otherwise a
-          // downloaded 200+ MB archive stays in %TEMP% (observed in real testing).
-          const cleanupDir = plan?.workDir || workDir;
-          if (cleanupDir) await fs.promises.rm(cleanupDir, { recursive: true, force: true }).catch(() => { });
-          setUpdaterState({ status: 'failed', phase: 'failed', error: String(error?.message || '更新失败') });
-        } finally {
-          updatePipeline = null;
-        }
-      };
-      const beginUpdate = async () => {
-        if (!lastUpdateCheck?.available) throw new Error('请先检查更新。');
-        if (updateStarting || updatePipeline) return { ok: false, reason: '更新已经开始了。' };
-        updateStarting = true;
-        const release = lastUpdateCheck;
-        try {
-        const target = await describeTarget();
-        if (!target.supported) return { ok: false, unsupported: true, reason: target.reason };
-        if (!release.checksumUrl) return { ok: false, unsupported: true, reason: '发布页没有提供 SHA256 校验文件，无法自动更新；请手动下载安装包。' };
-        const { selectInstallAsset } = await loadUpdateCheck();
-        const asset = selectInstallAsset(release.assets, target.kind);
-        if (!asset) return { ok: false, unsupported: true, reason: '发布页没有与当前安装方式匹配的更新包。' };
-        updaterState = { status: 'running', phase: 'starting', version: release.version, asset: asset.name, received: 0, total: Number(asset.size) || 0, done: 0, files: 0, error: '' };
-        createUpdaterWindow();
-        publishUpdaterState();
-        // Destroy only the main window: normal window.close() now exits the process,
-        // while the updater must stay alive to finish downloading and installing.
-        stopAllAudioCaptures();
-        void closeObsCaptureEngine({ cancelPending: true }).catch(() => {});
-        if (window && !window.isDestroyed()) window.destroy();
-        updatePipeline = runUpdatePipeline({ target, asset, version: release.version, checksumUrl: release.checksumUrl });
-        return { ok: true, version: release.version, kind: target.kind, asset: asset.name };
-        } finally { updateStarting = false; }
-      };
       ipcMain.handle('roomcast:update-check', async event => {
-        requireOwner(event, '不允许此窗口检查更新。');
+        requireMainWindow(event, '不允许此窗口检查更新。');
         throw new Error('当前版本尚未连接更新通道。');
       });
       ipcMain.handle('roomcast:update-target', async event => {
-        requireOwner(event, '不允许此窗口读取更新方式。');
+        requireMainWindow(event, '不允许此窗口读取更新方式。');
         return { kind: 'campus-lab', supported: false, reason: '当前版本尚未连接更新通道。' };
       });
       ipcMain.handle('roomcast:update-start', async event => {
         requireMainWindow(event, '不允许此窗口启动自动更新。');
         return { ok: false, unsupported: true, reason: '当前版本尚未连接更新通道。' };
       });
-      ipcMain.handle('roomcast:update-status', event => {
-        requireOwner(event, '不允许此窗口读取更新状态。');
-        return updaterState;
-      });
-      ipcMain.handle('roomcast:update-retry', async event => {
-        requireOwner(event, '不允许此窗口重试更新。');
-        return { ok: false, unsupported: true, reason: '当前版本尚未连接更新通道。' };
-      });
-      ipcMain.handle('roomcast:update-quit', event => {
-        requireOwner(event, '不允许此窗口退出程序。');
-        setTimeout(() => app.quit(), 50);
-        return { ok: true };
-      });
-      // Failure recovery: bring the program back instead of leaving the user with nothing.
-      ipcMain.handle('roomcast:update-relaunch', event => {
-        requireOwner(event, '不允许此窗口重新打开程序。');
-        app.relaunch();
-        setTimeout(() => app.quit(), 50);
-        return { ok: true };
-      });
-      // Read-and-clear, so a failed replacement is reported exactly once.
+      const updateFailureMarkerPath = path.join(app.getPath('userData'), 'update-failed.txt');
       ipcMain.handle('roomcast:update-last-failure', event => {
         requireMainWindow(event, '不允许此窗口读取更新失败记录。');
         let marker = '';
@@ -1019,7 +786,7 @@ else {
         return { version, workDir, logPath: workDir ? path.join(workDir, 'apply.log') : '' };
       });
       ipcMain.handle('roomcast:update-open-page', async event => {
-        requireOwner(event, '不允许此窗口打开发布页。');
+        requireMainWindow(event, '不允许此窗口打开发布页。');
         return { ok: false, reason: '当前版本尚未连接更新通道。' };
       });
       ipcMain.handle('roomcast:copy-image', async (event, value) => {
@@ -1082,11 +849,6 @@ else {
         if (!payload || typeof payload !== 'object' || Array.isArray(payload) || !['system', 'application', 'exclude'].includes(mode)) throw new Error('声音捕获参数无效。');
         if (mode === 'application' || mode === 'exclude') {
           if (!Number.isInteger(processId) || processId <= 0) throw new Error('请选择有效的声音应用。');
-          // Do not re-enumerate every Windows audio session here. On some PCs CIM/WMI
-          // can take many seconds and used to block an otherwise valid screen share.
-          // The picker already supplied a numeric PID; only reject it if Windows says
-          // that process definitely no longer exists. The capture backend remains the
-          // final authority on whether this PID has a capturable audio session.
           try { process.kill(processId, 0); }
           catch (error) {
             if (error?.code === 'ESRCH') throw new Error('所选游戏或应用已经退出，请刷新后重试。');
@@ -1217,10 +979,6 @@ else {
         return runObsCaptureOperation(async assertCurrent => {
           const engine = getObsCaptureEngine();
           try {
-            // Merely selecting the OBS backend must not require Virtual Camera
-            // registration. Source enumeration only needs the bundled OBS
-            // runtime + websocket control. Registration is deferred until the
-            // user actually starts an OBS share.
             await engine.prepare();
             assertCurrent();
             networkPermissions?.record('obs', 'source-list-start');
@@ -1279,11 +1037,6 @@ else {
             const registration = await ensureObsVirtualCameraRegistration({ engine, dataRoot: app.getPath('userData') });
             assertCurrent();
 
-            // If registration had to happen after BrowserWindow/Chromium already
-            // started, do not poll a camera list that may remain stale for this
-            // browser process. Normal clean-PC OBS launches are handled by the
-            // pre-window bootstrap above; this is only a deterministic fallback
-            // for cases such as cancelling the startup UAC and accepting it later.
             if (process.platform === 'win32' && app.isPackaged && registration?.installedByRoomcast) {
               await closeObsCaptureEngine({ expectedEngine: engine, captureId: requestedCaptureId });
               return {
@@ -1295,18 +1048,11 @@ else {
               };
             }
 
-            // A clean-PC first registration necessarily restarts the OBS process.
-            // The websocket client is generation-isolated, so a delayed close
-            // event from the pre-registration OBS cannot invalidate this fresh
-            // connection.
             startPhase = 'launch';
             networkPermissions?.record('obs', 'capture-start');
             await engine.launch(settings);
             assertCurrent();
 
-            // Do not treat the first 604 immediately after a fresh OBS launch as
-            // permanent unavailability. On slower Windows machines the frontend
-            // virtual-camera subsystem can become ready after obs-websocket.
             startPhase = 'virtual-camera-ready';
             await waitForObsVirtualCameraAvailable(engine, {
               timeoutMs: registration?.installedByRoomcast ? 15000 : 8000,
@@ -1343,10 +1089,6 @@ else {
             if (error?.code === 'OBS_CAPTURE_CANCELLED' || engine.retired) {
               return { ok: false, phase: startPhase, code: 'OBS_CAPTURE_CANCELLED', message: 'OBS 采集启动已取消。' };
             }
-            // Registration failures already include regsvr32/UAC/registry diagnostics.
-            // For virtual-camera readiness failures, add the two COM registry
-            // views explicitly. OBS 32.1.2 win-dshow needs Registry32 to expose
-            // the output, while Roomcast's x64 Chromium consumer needs Registry64.
             let diagnostics = '';
             if (startPhase === 'virtual-camera-ready') {
               let registrationLine = '';
@@ -1372,9 +1114,6 @@ else {
             }
             return {
               ok: false,
-              // A transient OBS failure must not mutate the user's selected
-              // backend or overwrite their saved preference. Native capture is
-              // still one click away, but the real OBS error stays visible.
               fallbackNative: false,
               phase: startPhase,
               code: String(error?.code || 'OBS_START_FAILED'),
@@ -1481,10 +1220,8 @@ else {
         })`);
       }
       if (savedWindow?.maximized) window.maximize();
-      // Default-session cleanup stays off the first-window path.
       setImmediate(() => {
         if (quitting || !window || window.isDestroyed()) return;
-        // Pasted invitations remain supported; the lab does not take roomcast:// ownership.
         void Promise.allSettled([session.defaultSession.clearCache(), session.defaultSession.clearStorageData()])
           .then(() => startupMark('maintenance-end'));
       });

@@ -2,12 +2,8 @@ import { createNativeFrameStream } from './frame-cadence.js';
 
 export function startIntegratedCapture({ sourceId, width = 1920, height = 1080, fps = 30, systemAudio = false, microphone = false, applicationMuted = false, microphoneMuted = false, inputDeviceId = '', compatibilityCanvas = false } = {}) {
   if (window.roomcast?.selectCapture && !window.roomcast.selectCapture({ id: sourceId, audio: systemAudio })) throw new Error('所选屏幕或窗口已经不可用，请刷新后重试。');
-  // Keep the display request in the original click's activation scope.
   const targetFps = Math.max(1, Math.min(120, Math.round(Number(fps) || 30)));
   const desktop = Boolean(window.roomcast?.desktop);
-  // Choose the browser capturer's format when the source is opened. Starting
-  // at the browser default and raising only FPS later can leave the original
-  // resolution and cadence in place for both senders.
   const browserVideo = {
     width: { ideal: width, max: width },
     height: { ideal: height, max: height },

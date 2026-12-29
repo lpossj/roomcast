@@ -39,8 +39,6 @@ function createCampusNetwork({ app, onActive }) {
     await session.adapter?.stop().catch(() => {});
     if (session.directory) await fs.writeFile(path.join(session.directory, 'stop'), '').catch(() => {});
     if (session.directory && (!session.launcher || session.exited)) await fs.unlink(path.join(session.directory, 'network.toml')).catch(() => {});
-    // The elevated supervisor owns the job and rules, and observes this marker
-    // even when UAC completes after the renderer has already cancelled joining.
   };
   const start = async payload => {
     const value = campusRequest(payload);
@@ -50,7 +48,6 @@ function createCampusNetwork({ app, onActive }) {
     current = session;
     try {
       const runtime = app.isPackaged ? path.join(process.resourcesPath, 'runtime', 'easytier') : path.join(app.getAppPath(), 'runtime', 'easytier');
-      // Expected digests live inside app.asar, separately from executable resources.
       const manifest = JSON.parse(await fs.readFile(path.join(app.getAppPath(), 'electron/campus-runtime-manifest.json'), 'utf8').catch(() => { throw new Error('内置校园互联组件缺失，请使用包含组件的完整版本。'); }));
       for (const name of ['easytier-core.exe', 'wintun.dll', 'campus-supervisor.ps1']) {
         const target = path.join(runtime, name);
@@ -72,7 +69,6 @@ function createCampusNetwork({ app, onActive }) {
       const root = path.join(app.getPath('userData'), 'campus-sessions');
       await fs.mkdir(root, { recursive: true });
       session.directory = await fs.mkdtemp(path.join(root, 'session-'));
-      // Restrict the request to the current account, SYSTEM and administrators.
       await privateDirectory(session.directory);
       const config = campusConfig(value);
       await fs.writeFile(path.join(session.directory, 'network.toml'), config, { mode: 0o600, flag: 'wx' });
@@ -86,8 +82,6 @@ function createCampusNetwork({ app, onActive }) {
       ];
       const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
       const supervisor = path.join(runtime, 'campus-supervisor.ps1');
-      // The non-elevated launcher holds this handle until the elevated helper
-      // exits. Hashing and denying write/delete sharing closes the script race.
       const command = `$ErrorActionPreference='Stop'; $handle=$null; $sha=$null; $stage='integrity'; try {
         $cursor=${psString(supervisor)};
         while($cursor) { if((Get-Item -LiteralPath $cursor -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse point refused' }; $cursor=[IO.Path]::GetDirectoryName($cursor) };
@@ -110,8 +104,6 @@ function createCampusNetwork({ app, onActive }) {
         session.exited = true;
         session.launchCode = code;
         void fs.unlink(path.join(session.directory, 'network.toml')).catch(() => {});
-        // During startup let start() read the supervisor's failure before cleanup
-        // sets cancelled. Otherwise every failed launch is reported as cancellation.
         if (current === session && session.started) void stop(session.lease);
       });
       let stable = '', since = 0;
@@ -154,13 +146,9 @@ function createCampusNetwork({ app, onActive }) {
       }
       throw new Error(session.cancelled ? '校园互联已取消。' : '校园互联启动超时，请重新加入房间。');
     } catch (error) {
-      // Capture the cause before stop() mutates the cancellation flag.
       error.campusFailure ||= failureDetails(session.cancelled ? 'cancelled' : session.stage, error.code);
       try { await stop(value.lease); }
       finally {
-        // Cancellation can clear current while directory protection is awaited.
-        // Always clean this request's late-written config, without touching a
-        // newer lease; a running supervisor retains responsibility for its lock.
         if (session.directory && (!session.launcher || session.exited)) {
           await fs.unlink(path.join(session.directory, 'network.toml')).catch(() => {});
         }

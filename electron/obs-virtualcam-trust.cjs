@@ -1,5 +1,3 @@
-// Pinned from the SHA-256 verified official OBS 32.1.2 Windows archive.
-// Markers and runtime manifests are cache metadata, never trust inputs.
 const VIRTUALCAM_HASHES = Object.freeze({
   32: '9fc2de9d69e33138cb3b00c85f4461f6070aeaa1a3b10e7fd13aa6c184646150',
   64: '008f808f8f4306ef9ec2cac4d22745ac063686e47d3c24eda16fce6da1197c89',
@@ -51,11 +49,9 @@ function Copy-VerifiedDll([string]$Source, [string]$Target, [string]$Expected) {
   $SourceStream = Open-VerifiedDll $Source $Expected
   try {
     Assert-NoReparse $Target
-    # Do not preserve a previously user-writable target's ACL or hardlink.
     if (Test-Path -LiteralPath $Target) { Remove-Item -LiteralPath $Target -Force -ErrorAction Stop }
     $Output = [System.IO.File]::Open($Target, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
     try { $SourceStream.CopyTo($Output) } finally { $Output.Dispose() }
-    # Keep this verified target handle open through regsvr32; no write/delete sharing.
     return (Open-VerifiedDll $Target $Expected)
   } finally { $SourceStream.Dispose() }
 }

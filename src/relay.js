@@ -66,9 +66,6 @@ export async function fetchRelayIce(settings, fetcher = fetch) {
 export async function optionalRelayIce({ settings, encoded = '', fetcher } = {}) {
   if (globalThis.window?.roomcast?.physicalDirect) return { iceServers: [], unavailable: false };
   try {
-    // A relay embedded in a Roomcast invite is the room owner's explicit TURN
-    // policy for this room. The joining client must be able to use those
-    // short-lived credentials without configuring its own Worker/access key.
     if (encoded) {
       return {
         iceServers: decodeRelayInvite(encoded),
@@ -76,8 +73,6 @@ export async function optionalRelayIce({ settings, encoded = '', fetcher } = {})
       };
     }
 
-    // With no room-provided relay credentials, local TURN OFF remains
-    // authoritative: do not contact the Worker's credentials endpoint.
     if (settings?.enabled !== true) {
       return {
         iceServers: [],

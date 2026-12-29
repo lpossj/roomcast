@@ -1,7 +1,6 @@
 import { mkdir, readFile, readdir, copyFile, writeFile, access } from 'node:fs/promises';
 import path from 'node:path';
 
-// Stage public files only. Never deploy dist wholesale: updater files are desktop-only.
 const root = process.cwd();
 const dist = path.join(root, 'dist');
 const { version } = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
@@ -25,8 +24,6 @@ for (const directory of ['', 'assets']) {
   }
 }
 await access(path.join(output, 'index.html'));
-// A 404 page disables Pages' implicit SPA fallback, so desktop API/update paths
-// cannot even appear to exist on the public viewer origin.
 await writeFile(path.join(output, '404.html'), '<!doctype html><meta charset="utf-8"><title>404</title><p>页面不存在</p>');
 await writeFile(path.join(output, 'version.json'), JSON.stringify({ version, peerAuthProtocol: 2,
   channel: 'beta', architectureBaseline: '1.0', diagnosticRevision: 'enhanced-ice-beta8-20261114',
