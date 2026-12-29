@@ -1,8 +1,6 @@
 import { hasSevereEncoderPressure, hasSustainedEncoderCost } from './video-encoder-pressure.js';
 import { buildVideoResolutionTiers, p2pResolutionScale } from './video-quality-tiers.js';
 
-// A high-detail still can be sent at full size. When it starts moving, use
-// the cost of the actual encoded frames on this viewer's connection.
 function motionSample(video, targetFps) {
   const ms = video?.sampleIntervalMs;
   if (!(ms >= 200 && ms <= 2500 && video.source?.deltaFrames != null
@@ -32,7 +30,6 @@ export function createVideoEncoderGuard(quality, now = Date.now) {
       const encoding = parameters.encodings?.[0];
       if (!encoding) return { status: 'parameters-unavailable' };
       const degradation = motion ? 'maintain-framerate' : 'maintain-resolution';
-      // VDO's existing delta sampler exposes elapsed time instead of `fresh`.
       const sample = { ...video, fresh: video?.fresh ?? (video?.sampleIntervalMs > 0) };
       const cost = motion ? motionSample(sample, targetFps) : {};
       const overloaded = motion ? cost.fit != null
@@ -63,13 +60,9 @@ export function createVideoEncoderGuard(quality, now = Date.now) {
       const tierChanged = desiredIndex !== index;
       if (!tierChanged && !preferenceChanged) return { ...decision, status: 'observe-only' };
 
-      // Only this guard's emergency transition changes the user resolution cap.
-      // Leave SDK/user FPS and bitrate caps intact; no second FPS controller.
       if (tierChanged) {
         const source = sender.track?.getSettings?.() || {};
         if (!(source.width > 0 && source.height > 0)) return { ...decision, status: 'source-size-unavailable' };
-        // Respect a separate SDK/user cap. Only recover a cap that still matches
-        // our previous tier, never raise one another owner has changed.
         const currentScale = encoding.scaleResolutionDownBy || 1;
         if (encoding.scaleResolutionDownTo != null
           || Math.abs(currentScale - p2pResolutionScale(sender.track, tiers[index])) > 0.001) {

@@ -10,7 +10,6 @@ function withSoundContext(play) {
     const active = soundContext();
     if (!active) return;
     if (active.state === 'running') { play(active); return; }
-    // Safari requires resume() to be called before yielding the user gesture.
     void active.resume().then(() => { if (active.state === 'running') play(active); }).catch(() => {});
   } catch {}
 }

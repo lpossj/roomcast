@@ -1,5 +1,3 @@
-// Prefer H.264 High only among browser-advertised profiles. Keep every codec
-// and its original object so older peers can negotiate their existing fallback.
 export function preferH264High(codecs = []) {
   const rank = codec => {
     if (codec.mimeType?.toLowerCase() !== 'video/h264') return 2;
@@ -22,12 +20,11 @@ export async function screenReceiveCodecs(codecs, settings = {}) {
       new Promise(resolve => { timer = setTimeout(resolve, 600); }),
     ]);
     if (info?.supported && info.smooth) return [vp8, ...compatible.filter(codec => codec !== vp8)];
-  } catch { /* Keep the existing H.264 preference when capability data is unavailable. */ }
+  } catch {}
   finally { clearTimeout(timer); }
   return compatible;
 }
 
-// A bridge can forward the same encoded payload only when both legs offer it.
 export function offeredVideoCodecs(sdp = '') {
   const media = sdp.split(/(?=^m=)/m).find(part => /^m=video [1-9]\d* /m.test(part));
   if (!media) return [];
@@ -70,9 +67,6 @@ function nativeReceiveLevel() {
   return nativeReceiveSupport;
 }
 
-// Chromium advertises H.264 using a default 720p30 level, not its maximum
-// decoder capability. Raise only receiving High/mode-1 offers after querying
-// the actual WebRTC decoder for the native sender's bounded 1080p60 format.
 function receiveLevelSdp(sdp, level) {
   return sdp.split(/(?=^m=)/m).map(section => {
     if (!/^m=video [1-9]\d* /m.test(section) || !/^a=recvonly\r?$/m.test(section)) return section;

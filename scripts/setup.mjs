@@ -10,8 +10,6 @@ if (process.platform !== 'win32' || process.arch !== 'x64') {
   throw new Error('当前桌面客户端面向 Windows x64。');
 }
 
-// Source archives intentionally omit runtime binaries. Fail before announcing a
-// complete setup, and pin the disclosed prebuilt addon instead of fetching it blindly.
 const loopbackFiles = [
   ['loopback_capture_addon.node', '23acf5f229c8e1fc5a70e4519def9d39e8ccd43b47912f364d8b81d93be5a50c'],
   ['LICENSE', '30085cfcb641f0712d2453402257cfa4d9badef164933954c35e4f6675801e1a'],

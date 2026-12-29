@@ -17,9 +17,6 @@ const AVATAR_PALETTE = [
 
 const normalizeAvatarColor = value => Number.isInteger(value) && value >= 0 && value < AVATAR_PALETTE.length ? value : 0;
 
-// The transport and source element stay in the main renderer. The floating
-// BrowserWindow only mirrors video tracks, so opening/closing it never rebuilds
-// WebRTC or takes ownership of the original media tracks.
 export function openFloatingPlayer(source, {
   title,
   onState,
@@ -188,7 +185,6 @@ export function openFloatingPlayer(source, {
   const icons = {
     volume: icon('<path d="M11 5 6 9H2v6h4l5 4z"></path><path d="M15.5 8.5a5 5 0 0 1 0 7"></path><path d="M18.5 5.5a9 9 0 0 1 0 13"></path>'),
     muted: icon('<path d="M11 5 6 9H2v6h4l5 4z"></path><path d="m22 9-6 6"></path><path d="m16 9 6 6"></path>'),
-    // Match the Lucide PenLine / Expand / Minimize icons in ScreenPlayer.
     laser: icon('<path d="M13 21h8"></path><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path>'),
     fullscreen: icon('<path d="m15 15 6 6"></path><path d="m15 9 6-6"></path><path d="M21 16v5h-5"></path><path d="M21 8V3h-5"></path><path d="M3 16v5h5"></path><path d="m3 21 6-6"></path><path d="M3 8V3h5"></path><path d="M9 9 3 3"></path>'),
     exitFullscreen: icon('<path d="M8 3v3a2 2 0 0 1-2 2H3"></path><path d="M21 8h-3a2 2 0 0 1-2-2V3"></path><path d="M3 16h3a2 2 0 0 1 2 2v3"></path><path d="M16 21v-3a2 2 0 0 1 2-2h3"></path>'),
@@ -431,7 +427,6 @@ export function openFloatingPlayer(source, {
   };
 
   const applyWindowState = (state, top) => {
-    // A native fullscreen transition may consume the button's pointerup.
     controlPointer = false;
     fullscreen = state === 'FLOATING_FULLSCREEN';
     alwaysOnTop = top === true;

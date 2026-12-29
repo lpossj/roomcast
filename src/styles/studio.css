@@ -1,8 +1,3 @@
-/* ============================================================================
- * Roomcast Studio Design System — Luminous Broadcast Atelier
- * Unified token-driven CSS for Desktop (Electron) & Web Viewer (Dark / Light)
- * ============================================================================ */
-
 :root {
   color-scheme: dark;
   font-family: "Inter", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
@@ -16,13 +11,11 @@
   --accent-foreground: #091017;
   --titlebar-foreground: #091017;
 
-  /* Derived dynamic accent tokens */
   --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
   --accent-softer: color-mix(in srgb, var(--accent) 8%, transparent);
   --accent-border: color-mix(in srgb, var(--accent) 42%, transparent);
   --accent-glow: color-mix(in srgb, var(--accent) 24%, transparent);
 
-  /* Obsidian Studio Palette (Dark Default) */
   --bg-canvas: #0b1017;
   --bg-rail: #0e141c;
   --bg-surface: #121923;
@@ -75,7 +68,6 @@
   --accent-border: color-mix(in srgb, var(--accent) 52%, #64748b);
   --accent-glow: color-mix(in srgb, var(--accent) 22%, transparent);
 
-  /* Porcelain Studio Palette (Light) */
   --bg-canvas: #f3f6fb;
   --bg-rail: #e9eff7;
   --bg-surface: #ffffff;
@@ -182,7 +174,6 @@ a:hover {
   to { transform: rotate(360deg); }
 }
 
-/* Custom sleek scrollbars */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -197,10 +188,6 @@ a:hover {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
 }
-
-/* ============================================================================
- * App Shell & Desktop Titlebar
- * ============================================================================ */
 
 .app-shell {
   display: flex;
@@ -285,10 +272,6 @@ a:hover {
   inset: 4px 0 0 4px;
   background: var(--accent);
 }
-
-/* ============================================================================
- * Unified Studio Command Topbar
- * ============================================================================ */
 
 .studio-topbar {
   height: 58px;
@@ -612,10 +595,6 @@ a:hover {
   border: 1px solid var(--border-hairline);
 }
 
-/* ============================================================================
- * Avatars & Speaking Ring
- * ============================================================================ */
-
 .avatar {
   position: relative;
   width: 34px;
@@ -651,10 +630,6 @@ a:hover {
 .avatar-color-7 { background: #4d2945; color: #f4c1e6; }
 .avatar-color-8 { background: #4b4826; color: #efe7a9; }
 .avatar-color-9 { background: #263f3f; color: #b4eae7; }
-
-/* ============================================================================
- * Channel & Members Sidebar
- * ============================================================================ */
 
 .channel-sidebar {
   position: relative;
@@ -1067,10 +1042,6 @@ a:hover {
   accent-color: var(--accent);
 }
 
-/* ============================================================================
- * Main Content Workspace & Room Header
- * ============================================================================ */
-
 .main-content {
   flex: 1;
   min-width: 0;
@@ -1143,7 +1114,6 @@ a:hover {
   display: none;
 }
 
-/* Global laser button explicitly preserves on/off blue/neutral semantics */
 .studio-topbar .icon-button.global-laser-toggle {
   width: 34px;
   height: 34px;
@@ -1160,7 +1130,6 @@ a:hover {
   box-shadow: 0 2px 10px rgba(37, 99, 235, 0.32);
 }
 
-/* Instant lightweight hover/focus tooltip for icon-only controls */
 [data-tooltip] {
   position: relative;
 }
@@ -1198,10 +1167,6 @@ a:hover {
   opacity: 1;
   transform: translate(-50%, 0);
 }
-
-/* ============================================================================
- * Stage & Chat Split Columns
- * ============================================================================ */
 
 .content-columns {
   flex: 1;
@@ -1255,7 +1220,6 @@ a:hover {
   border: 1px solid var(--border-hairline);
 }
 
-/* Zoom controls capped strictly at 100% matching Figure 1 */
 .stage-zoom-controls {
   display: inline-flex;
   align-items: center;
@@ -1315,13 +1279,8 @@ a:hover {
 
 .screen-stage.has-stream.multi-stage {
   overflow: auto;
-  /* Reserve the width used by the scrollbar before measuring the previews. */
   scrollbar-gutter: stable;
 }
-
-/* ============================================================================
- * Minimal Full-Bleed Spatial Studio Landing + In-Room Waiting State
- * ============================================================================ */
 
 .workspace-empty {
   position: relative;
@@ -1559,17 +1518,12 @@ a:hover {
   color: var(--text-muted);
 }
 
-/* Zero/Low-power optimizations in background */
 :root[data-window-active="false"] *,
 :root[data-window-active="false"] *::before,
 :root[data-window-active="false"] *::after {
   animation-play-state: paused !important;
   transition-duration: 0s !important;
 }
-
-/* ============================================================================
- * Multi-Stream Grid & ScreenPlayer Cinema Frame
- * ============================================================================ */
 
 .screen-grid {
   --preview-card-width: 100%;
@@ -1645,7 +1599,6 @@ a:hover {
   pointer-events: none;
 }
 
-/* Laser Layer */
 .laser-layer {
   position: absolute;
   inset: 0;
@@ -1670,7 +1623,6 @@ a:hover {
   z-index: 8;
 }
 
-/* Player Telemetry Overlay Bar */
 .screen-player .player-info-overlay {
   position: absolute;
   top: 0;
@@ -1716,7 +1668,6 @@ a:hover {
   display: none;
 }
 
-/* Player Loading & Awaiting Entry State */
 .player-loading {
   position: absolute;
   inset: 0;
@@ -1899,10 +1850,6 @@ a:hover {
   width: 72px;
   accent-color: var(--accent);
 }
-
-/* ============================================================================
- * Chat Panel
- * ============================================================================ */
 
 .chat-panel {
   position: relative;
@@ -2256,10 +2203,6 @@ a:hover {
   color: var(--accent-foreground);
 }
 
-/* ============================================================================
- * Floating Studio Broadcast Dock
- * ============================================================================ */
-
 .voice-dock {
   flex-shrink: 0;
   margin: 0 auto 12px;
@@ -2349,10 +2292,6 @@ a:hover {
 .control-button.leave-button:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger-bg) 80%, #ef4444 20%);
 }
-
-/* ============================================================================
- * Shared Buttons, Inputs, Switches & Controls
- * ============================================================================ */
 
 .button {
   position: relative;
@@ -2469,7 +2408,6 @@ a:hover {
   border-color: var(--accent-border);
 }
 
-/* Form Controls */
 input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]),
 select {
   width: 100%;
@@ -2487,7 +2425,6 @@ select:focus {
   border-color: var(--accent);
 }
 
-/* Toggle Switch */
 .switch-row {
   display: flex;
   align-items: center;
@@ -2568,10 +2505,6 @@ select:focus {
   transform: translateX(16px);
   background: var(--accent-foreground);
 }
-
-/* ============================================================================
- * Modals & Slide-Over Settings Drawer
- * ============================================================================ */
 
 .modal-backdrop {
   position: fixed;
@@ -2741,10 +2674,6 @@ select:focus {
   color: var(--status-good);
   font-size: 12.5px;
 }
-
-/* ============================================================================
- * Share Modal Specifics
- * ============================================================================ */
 
 .source-tabs {
   display: flex;
@@ -3001,7 +2930,6 @@ select:focus {
   color: var(--text-muted);
 }
 
-/* Custom Dropdown */
 .app-select-field {
   position: relative;
 }
@@ -3052,10 +2980,6 @@ select:focus {
   background: var(--accent-soft);
   color: var(--text-brand);
 }
-
-/* ============================================================================
- * Settings Layout & Controls
- * ============================================================================ */
 
 .settings-layout {
   flex: 1;
@@ -3407,7 +3331,6 @@ select:focus {
   gap: 6px;
 }
 
-/* Invite & Permission Modals */
 .invite-room,
 .permission-member {
   display: flex;
@@ -3461,10 +3384,6 @@ select:focus {
   font-size: 12px;
   color: var(--text-secondary);
 }
-
-/* ============================================================================
- * Image Preview Lightbox, Context Menu, Toast & Theme Effects
- * ============================================================================ */
 
 .image-preview-overlay {
   position: fixed;
@@ -3586,7 +3505,6 @@ select:focus {
   font-size: 13px;
 }
 
-/* Theme Reveal & Confetti */
 .theme-confetti {
   position: fixed;
   inset: 0;
@@ -3611,10 +3529,6 @@ select:focus {
   transform: scale(1);
   opacity: 0;
 }
-
-/* ============================================================================
- * Responsive Narrow / Web Viewer Breakpoints
- * ============================================================================ */
 
 @media (max-width: 1040px) {
   .stage-column {

@@ -8,7 +8,6 @@ export function videoBounds(video, surface) {
   return { left: box.left - outer.left + (box.width - width) / 2, top: box.top - outer.top + (box.height - height) / 2, width, height };
 }
 
-// The popup shares only the DOM adapter. It never creates a media connection.
 export function attachLaserSurface({ canvas, surface, video, laser, stream, selfId, active = false, onExit }) {
   const view = surface.ownerDocument.defaultView;
   const painter = createLaserCanvas(canvas, { getBounds: () => videoBounds(video, surface), getMember: laser.member });
@@ -29,13 +28,12 @@ export function attachLaserSurface({ canvas, surface, video, laser, stream, self
   function schedule() {
     if (timer !== null) return;
     const delay = Math.max(0, 50 - (performance.now() - sentAt));
-    // A room-wide per-surface budget also bounds rapid repeated clicks.
     if (!delay) flush(); else timer = view.setTimeout(flush, delay);
   }
   function release() {
     const captured = pointer; pointer = null;
     surface.classList.remove('laser-stroking');
-    if (captured !== null) { try { surface.releasePointerCapture(captured); } catch { /* Already released. */ } }
+    if (captured !== null) { try { surface.releasePointerCapture(captured); } catch {} }
   }
   function cancel() {
     release();

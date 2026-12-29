@@ -9,9 +9,9 @@ class RoomcastPcmPlayoutProcessor extends AudioWorkletProcessor {
     this.count = 0;
     this.carry = new Uint8Array(0);
     this.started = false;
-    this.startFrames = 1920; // 40 ms @ 48 kHz
-    this.maxQueuedFrames = 12000; // 250 ms hard ceiling
-    this.targetQueuedFrames = 5760; // keep newest ~120 ms after a stall
+    this.startFrames = 1920;
+    this.maxQueuedFrames = 12000;
+    this.targetQueuedFrames = 5760;
     this.rampFrames = 64;
     this.rampRemaining = 0;
     this.rampFromLeft = 0;
@@ -57,9 +57,6 @@ class RoomcastPcmPlayoutProcessor extends AudioWorkletProcessor {
 
     let firstFrame = 0;
     if (this.count + frameCount > this.maxQueuedFrames) {
-      // Renderer/IPC stalled. Do not play hundreds of milliseconds of stale
-      // audio and do not hard-stop a currently playing WebAudio node. Keep the
-      // newest bounded window and cross-fade into it on the next render quantum.
       const keepFromIncoming = Math.min(frameCount, this.targetQueuedFrames);
       firstFrame = frameCount - keepFromIncoming;
       frameCount = keepFromIncoming;

@@ -1,5 +1,3 @@
-// Shared by the player, floating player and the capture-excluded desktop window.
-// Only live trails schedule frames; an idle surface releases its backing bitmap.
 export const LASER_LIFETIME_MS = 1250;
 export function createLaserCanvas(canvas, { getBounds, getMember, onIdle } = {}) {
   const view = canvas.ownerDocument.defaultView;
@@ -24,7 +22,6 @@ export function createLaserCanvas(canvas, { getBounds, getMember, onIdle } = {})
     if (!trails.size) { erase(); onIdle?.(); return; }
     const box = canvas.getBoundingClientRect(), bounds = getBounds();
     if (box.width > 0 && box.height > 0 && bounds?.width > 0 && bounds?.height > 0) {
-      // Bound even a high-DPI/4K surface to four million pixels.
       const dpr = Math.min(view.devicePixelRatio || 1, 1.5, Math.sqrt(4_000_000 / (box.width * box.height)));
       const w = Math.max(1, Math.round(box.width * dpr)), h = Math.max(1, Math.round(box.height * dpr));
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
@@ -90,7 +87,6 @@ export function createLaserCanvas(canvas, { getBounds, getMember, onIdle } = {})
       trails.set(key, trail);
     }
     const now = performance.now() - Math.max(0, ageMs);
-    // A late/reconnected packet starts a new segment instead of bridging an old trail.
     if (now - (trail.points.at(-1)?.at || 0) > 250) trail.points = [];
     trail.seq = packet.seq ?? trail.seq + 1;
     for (const point of packet.points) {

@@ -1,7 +1,6 @@
 import { createVideoEncoderGuard } from './video-frame-balance.js';
 import { recordP2pNetworkStats } from './p2p-diagnostics.js';
 
-export { p2pResolutionScale } from './video-quality-tiers.js';
 export { readP2pDiagnostics, recordP2pNetworkStats } from './p2p-diagnostics.js';
 const numeric = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
 
@@ -22,8 +21,6 @@ export function createP2pVideoPolicy({ pc, sender, quality, route = 'p2p', now =
       const video = sample.streams.find(stat => stat.type === 'outbound-rtp' && stat.kind === 'video');
       if (video?.sampleIntervalMs > 0 && video.sampleIntervalMs <= 3000
         && (video.delta.framesSent > 0 || video.delta.framesEncoded > 0)) lastVideoSentAt = now();
-      // Link estimation and pacing stay on the transport. Compare this
-      // viewer's encoded output with the source before changing its size.
       const decision = await guard.apply(sender, video, () => stopped);
       if (stopped) return;
       const parameters = sender.getParameters();
@@ -53,7 +50,6 @@ export function createP2pVideoPolicy({ pc, sender, quality, route = 'p2p', now =
       firstKeyFrame = 'pending';
       void poll();
     },
-    // Queried only after this viewer has already decoded a frame and then gone quiet.
     expectsVideo() {
       const age = now() - lastVideoSentAt;
       return !stopped && pc.connectionState === 'connected' && (

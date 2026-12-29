@@ -12,8 +12,6 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-// Each logical room message may contain a binary image chunk or a room snapshot.
-// SCTP is reliable and ordered. One prefix byte marks the last fragment.
 const fragmentSize = 12 * 1024
 const maxRoomMessage = 8 * 1024 * 1024
 
@@ -76,8 +74,6 @@ func (p *peer) sendControl(encoded string) error {
 	return nil
 }
 
-// The bridge only negotiates with this renderer. Encoded RTP stays in Go;
-// Chromium keeps its capture, decoder, jitter buffer and presentation clock.
 func (p *peer) bridgeMedia(c command) error {
 	socket, err := newLocalPacketConn()
 	if err != nil {
@@ -157,8 +153,6 @@ func (p *peer) bridgeMedia(c command) error {
 			return
 		}
 		sender := senders[t.Kind()]
-		// An older publisher can choose H.264 from our VP8/H.264 receive offer.
-		// Bind the local outgoing payload type to the codec actually received.
 		if c.Receive && t.Kind() == webrtc.RTPCodecTypeVideo && t.Codec().MimeType != output.Codec().MimeType {
 			next, err := webrtc.NewTrackLocalStaticRTP(t.Codec().RTPCodecCapability, output.ID(), output.StreamID())
 			if err != nil || sender.ReplaceTrack(next) != nil {
@@ -184,8 +178,6 @@ func (p *peer) bridgeMedia(c command) error {
 			if e != nil {
 				return
 			}
-			// Only capture time belongs to the source clock. Transport feedback
-			// and other hop-specific extensions are negotiated on the next leg.
 			ready := firstPacket != nil && dest.ConnectionState() == webrtc.PeerConnectionStateConnected
 			if ready {
 				destTimeID = captureTimeID(sender.GetParameters().HeaderExtensions)
@@ -275,8 +267,6 @@ func (p *peer) bridgeFeedback(sender *webrtc.RTPSender, source *webrtc.PeerConne
 			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 				_ = source.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
 			case *rtcp.ReceiverEstimatedMaximumBitrate:
-				// Only the network receiver can cap the publishing encoder. The
-				// local playback bridge observes the already-paced incoming stream.
 				if source == p.bridge {
 					_ = source.WriteRTCP([]rtcp.Packet{&rtcp.ReceiverEstimatedMaximumBitrate{Bitrate: r.Bitrate, SSRCs: []uint32{ssrc}}})
 				}

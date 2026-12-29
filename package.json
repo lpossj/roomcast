@@ -93,13 +93,6 @@
         ]
       },
       {
-        "from": "runtime/update-launcher",
-        "to": "runtime/update-launcher",
-        "filter": [
-          "RoomcastUpdateLauncher.exe"
-        ]
-      },
-      {
         "from": "runtime/obs-bundle",
         "to": "runtime/obs-bundle",
         "filter": [

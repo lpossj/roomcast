@@ -10,8 +10,6 @@ export async function configureCampusSession(room, secret) {
 }
 
 export function isCampusAddress(address) {
-  // A reserved subnet alone must not filter or label an ordinary LAN address.
-  // Startup rejects physical-network overlap before an active virtual session exists.
   return !!active && !!prefix && typeof address === 'string' && address.startsWith(prefix);
 }
 
@@ -56,8 +54,6 @@ async function startCampusSession(room) {
   room.campusUnsubscribe = window.roomcast.onCampusEnded(endedLease => {
     if (endedLease !== lease) return;
     if (active?.lease === lease) active = null;
-    // Release the ended lease so the existing media/voice recovery can start
-    // another session. An ended process is not a permanent permission denial.
     room.campusLease = null;
     room.campusUnsubscribe?.();
     room.campusUnsubscribe = null;
@@ -88,16 +84,12 @@ async function startCampusSession(room) {
   return starting;
 }
 
-// Installed synchronously before PeerJS's asynchronous offer/answer reaches
-// setLocalDescription. Only this connection waits; no global ICE configuration.
 export function prepareCampusConnection(room, pc) {
   pc.roomcastCampus = true;
   room.campusConnections ||= new Set();
   room.campusConnections.add(pc);
   pc.roomcastCampusCleanup = () => {
     room.campusConnections.delete(pc);
-    // Once needed and authorized, retain this room's session across individual
-    // media retries. disconnect() still releases it on leaving the room.
   };
   const ready = startCampusSession(room).then(result => {
     if (room.closed || pc.signalingState === 'closed') throw new Error('EasyTier 已取消。');

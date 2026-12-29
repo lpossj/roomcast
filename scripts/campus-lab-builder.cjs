@@ -1,5 +1,3 @@
-// Build the isolated experiment using an existing Roomcast runtime cache.
-// No preparation scripts run against the shared cache and no dependencies download.
 const fs = require('node:fs');
 const path = require('node:path');
 const root = path.resolve(__dirname, '..');

@@ -8,12 +8,11 @@ export function withTimeout(promise, ms, text, signal) {
     }, ms);
   });
   const result = Promise.race([promise, deadline]);
-  return (signal ? waitForRoomOperation(result, signal) : result).finally(() => clearTimeout(timer));
+  return waitForRoomOperation(result, signal).finally(() => clearTimeout(timer));
 }
 
-// Stop awaiting an operation even when the underlying transport never settles.
-// Its eventual result is consumed, but cannot update a cancelled room session.
 export function waitForRoomOperation(task, signal) {
+  if (!signal) return Promise.resolve(task);
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason);
     const settle = (callback, value) => {

@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 const COLORS = ['#59e4d4', '#ffab5d', '#cf9cff', '#f16e82', '#ffe16f', '#65a6ff', '#7de078', '#f491d9', '#ffffff', '#6de4ff'];
 export function useLaser({ room, selfId, socketRef }) {
   const listeners = useRef(new Set()), latest = useRef(null);
-  // Avatar colors can collide; laser colors are unique within the ten-member room.
   const members = useMemo(() => [...(room?.members || [])]
     .sort((a, b) => a.joinedAt - b.joinedAt || a.id.localeCompare(b.id))
     .map((m, i) => ({ ...m, color: COLORS[i % COLORS.length] })), [room?.members]);
@@ -45,15 +44,15 @@ export function useLaser({ room, selfId, socketRef }) {
   const policyKey = JSON.stringify([room?.id, selfId, room?.laserEnabled !== false,
     room?.members.map(m => [m.id, m.canLaser]), room?.streams.map(s => [s.memberId, s.startedAt])]);
   useEffect(() => { notify(null); window.roomcast?.desktopLaser?.({ clear: true }); }, [policyKey, notify]);
-  const send = useCallback(packet => {
-    const current = latest.current, outgoing = { ...packet, from: current.selfId };
-    if (!allowed() || !valid(outgoing)) return;
+  const send = useCallback(({ ownerId, startedAt, strokeId, seq, points, done }) => {
+    const payload = { ownerId, startedAt, strokeId, seq, points, done };
+    const outgoing = { ...payload, from: latest.current.selfId };
+    if (!valid(outgoing)) return;
     notify(outgoing);
     const connection = socketRef.current;
     if (!connection?.connected) return;
-    const { from, ...payload } = outgoing;
     if (connection.sendLaser) connection.sendLaser(payload);
     else (connection.volatile || connection).emit('laser:stroke', payload);
-  }, [allowed, notify, socketRef, valid]);
+  }, [notify, socketRef, valid]);
   return useMemo(() => ({ listen, send, member, allowed }), [listen, send, member, allowed]);
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { loadPreference, savePreference } from '../preferences.js';
 
 const DEFAULT_GPU_SETTINGS = {
-  stageMode: 'high', // 'high' | 'off'
+  stageMode: 'high',
   lowPowerBackground: true,
 };
 

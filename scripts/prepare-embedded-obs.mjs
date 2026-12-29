@@ -31,7 +31,6 @@ async function exists(file) {
   try { await access(file); return true; } catch { return false; }
 }
 
-
 async function readBundleMarker(dir) {
   for (const name of MARKER_NAMES) {
     const file = path.join(dir, name);
@@ -57,7 +56,6 @@ async function sanitizeBundleRoot(dir) {
     await rm(path.join(dir, entry.name), { recursive: true, force: true });
   }
 }
-
 
 async function sha256(file) {
   const hash = createHash('sha256');
@@ -114,7 +112,6 @@ const { pipeline } = require('node:stream/promises');
 
   const major = Number.parseInt(process.versions.node.split('.')[0], 10);
   const args = [];
-  // Node 24+ can also consume HTTP(S)_PROXY/NO_PROXY via --use-env-proxy.
   if (major >= 24) args.push('--use-env-proxy');
   args.push('-e', helper);
 
@@ -176,8 +173,6 @@ async function tryDownloadStrategies(url, temporary, localOverride = '') {
   if (localOverride) {
     strategies.push(['本地归档', () => copyLocalArchive(localOverride, temporary)]);
   } else if (process.platform === 'win32') {
-    // Prefer Windows-native networking first. It uses the Windows trust store and
-    // is the most compatible option for machines behind enterprise/campus proxies.
     strategies.push(
       ['PowerShell/Windows 证书库', () => downloadWithPowerShell(url, temporary)],
       ['Node + 系统 CA', () => downloadWithNodeSystemCA(url, temporary)],
@@ -185,7 +180,6 @@ async function tryDownloadStrategies(url, temporary, localOverride = '') {
       ['Node fetch', () => downloadWithNodeFetch(url, temporary)],
     );
   } else {
-    // Self-test/non-Windows development path only; production preparation is Windows x64.
     strategies.push(['Node fetch', () => downloadWithNodeFetch(url, temporary)]);
   }
 
@@ -276,7 +270,6 @@ async function verifyBundle(dir) {
     if (!(await exists(path.join(dir, relative)))) throw new Error(`官方 OBS Runtime 不完整：缺少 ${relative}`);
   }
 }
-
 
 function normalizeVersion(value) {
   const match = String(value || '').match(/\b(\d+\.\d+\.\d+)\b/);

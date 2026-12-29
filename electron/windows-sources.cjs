@@ -17,9 +17,6 @@ function isOwnProcess(item) {
   return values.some(value => OWN_PROCESS.test(path.win32.basename(cleanText(value, 260))));
 }
 
-// Windows has no supported command-line API for enumerating active audio
-// sessions. This fixed script uses the documented Core Audio COM interfaces;
-// renderer input is never interpolated into it.
 const AUDIO_SESSION_SCRIPT = String.raw`
 $ErrorActionPreference='Stop'
 $OutputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::new()
@@ -109,8 +106,6 @@ if ($audio.Count -eq 0) {
   @{ AudioProcessIds=@(); Processes=@() } | ConvertTo-Json -Compress -Depth 4
   exit 0
 }
-# Build the process tree once, then keep only active audio-session processes and
-# their ancestors. Friendly names are read only for this small relevant set.
 $all=@(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,Name,ExecutablePath,CreationDate -ErrorAction Stop)
 $byPid=@{}
 foreach ($row in $all) { $byPid[[int]$row.ProcessId]=$row }

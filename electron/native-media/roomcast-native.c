@@ -1,6 +1,3 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later
- * Encoded-only bridge for the bundled OBS 32.1.2. No capture/codec runtime.
- */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>

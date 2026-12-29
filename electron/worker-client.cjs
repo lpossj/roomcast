@@ -31,8 +31,6 @@ async function workerRequest(active, pathname, payload, { admin = true, fetchImp
 function createChromiumSessionFetch(electronSession) {
   if (!electronSession || typeof electronSession.fetch !== 'function' || typeof electronSession.forceReloadProxyConfig !== 'function') throw new Error('Electron Chromium session 不可用。');
   return async (input, init) => {
-    // Re-read Windows proxy/PAC state for every bounded Worker operation so a
-    // runtime FlClash/enterprise-proxy toggle does not require restarting Roomcast.
     await electronSession.forceReloadProxyConfig();
     if (typeof electronSession.resolveProxy === 'function') await electronSession.resolveProxy(String(input));
     return electronSession.fetch(input, init);

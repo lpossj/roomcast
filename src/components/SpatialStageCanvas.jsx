@@ -111,13 +111,10 @@ function rotateXYZ(x, y, z, rx, ry, rz) {
   const cy = Math.cos(ry), sy = Math.sin(ry);
   const cz = Math.cos(rz), sz = Math.sin(rz);
 
-  // X
   const y1 = y * cx - z * sx;
   const z1 = y * sx + z * cx;
-  // Y
   const x2 = x * cy + z1 * sy;
   const z2 = -x * sy + z1 * cy;
-  // Z
   const x3 = x2 * cz - y1 * sz;
   const y3 = x2 * sz + y1 * cz;
   return [x3, y3, z2];
@@ -176,7 +173,6 @@ export default function SpatialStageCanvas({
     const innerPoly = createSubdividedOctahedron(0.68, 1);
     const outerPoly = createIcosahedron(1.26);
 
-    // Precompute wave base grid (18 x 10 dots)
     const waveCols = 18;
     const waveRows = 10;
     const waveGrid = [];
@@ -188,7 +184,6 @@ export default function SpatialStageCanvas({
       }
     }
 
-    // Floating 3D starfield
     const particles = Array.from({ length: 46 }, (_, i) => {
       const angle = (i / 46) * Math.PI * 2 * 2.3;
       const radius = 1.65 + ((i * 7) % 13) * 0.24;
@@ -277,7 +272,6 @@ export default function SpatialStageCanvas({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
 
-      // 1. Undulating 3D wave orb floor
       ctx.globalCompositeOperation = isLight ? 'source-over' : 'lighter';
       const wRotX = -Math.PI * 0.39;
       const wRotZ = -0.08;
@@ -296,7 +290,6 @@ export default function SpatialStageCanvas({
       const rigRotX = 0.08 - pointer.y * 0.14 + Math.cos(t * 0.45) * 0.05;
       const rigY = Math.sin(t * 0.9) * 0.08;
 
-      // Center aura radial sphere glow
       const centerP = projectRig(0, 0, 0, rigRotY, rigRotX, rigY);
       if (centerP) {
         const auraR = centerP[3] * 1.85 * rigScale;
@@ -312,7 +305,6 @@ export default function SpatialStageCanvas({
         ctx.fill();
       }
 
-      // 2. Floating 3D starfield
       for (let i = 0; i < particles.length; i += 1) {
         const pt = particles[i];
         const py = pt.y + Math.sin(t * 1.15 + pt.phase) * 0.14;
@@ -326,7 +318,6 @@ export default function SpatialStageCanvas({
 
       ctx.globalCompositeOperation = 'source-over';
 
-      // Helper to project & draw a 3D ring/arc + optional satellite beacons
       const drawRing = (radius, tiltX, tiltY, spinZ, color, alpha, lineWidth, startA = 0, endA = Math.PI * 2, passBehind = true) => {
         const steps = endA - startA >= Math.PI * 1.9 ? 68 : 26;
         let prev = null;
@@ -392,7 +383,6 @@ export default function SpatialStageCanvas({
       ctx.lineJoin = 'round';
       ctx.globalAlpha = 1;
 
-      // Back halves of rings & beacons
       drawRing(2.78, r2TiltX, r2TiltY, r2SpinZ, secondary, isLight ? 0.56 : 0.52, 2.0, 0, Math.PI * 2, true);
       drawRing(2.15, r1TiltX, r1TiltY, r1SpinZ, primary, isLight ? 0.7 : 0.66, 2.3, 0, Math.PI * 2, true);
       drawRing(2.48, arcTiltX, arcTiltY, arcSpinZ, secondary, isLight ? 0.72 : 0.8, 2.4, 0, Math.PI * 0.68, true);
@@ -401,7 +391,6 @@ export default function SpatialStageCanvas({
       drawBeacon(2.15, Math.PI + 0.4, r1TiltX, r1TiltY, r1SpinZ, true);
       drawBeacon(2.78, 1.3, r2TiltX, r2TiltY, r2SpinZ, true);
 
-      // 3. Outer Glass Icosahedron back faces
       const outerRx = t * 0.22;
       const outerRy = t * 0.34;
       const outerWorld = outerPoly.verts.map(([x, y, z]) => rotateXYZ(x, y, z, outerRx, outerRy, 0));
@@ -436,7 +425,6 @@ export default function SpatialStageCanvas({
         ctx.fill();
       }
 
-      // 4. Inner Glowing Shaded Gem (Subdivided Octahedron)
       const pulse = 1 + Math.sin(t * 2.1) * 0.065;
       const innerRx = t * 0.42;
       const innerRy = -t * 0.65;
@@ -448,7 +436,6 @@ export default function SpatialStageCanvas({
         const va = innerWorld[ia], vb = innerWorld[ib], vc = innerWorld[ic];
         const pa = innerProj[ia], pb = innerProj[ib], pc = innerProj[ic];
         if (!pa || !pb || !pc) continue;
-        // Backface cull in projected screen space
         const cross2d = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
         if (cross2d > 0) continue;
         const ux = vb[0] - va[0], uy = vb[1] - va[1], uz = vb[2] - va[2];
@@ -478,7 +465,6 @@ export default function SpatialStageCanvas({
         ctx.stroke();
       }
 
-      // 5. Outer Glass Icosahedron front faces + crisp 3D wireframe + glowing vertices
       for (const f of outerFaceList) {
         if (f.depth < 0) continue;
         const col = lerpRgb(shell, primary, 0.12 + f.light * 0.42);
@@ -511,7 +497,6 @@ export default function SpatialStageCanvas({
         ctx.drawImage(waveSprite, p[0] - s * 0.5, p[1] - s * 0.5, s, s);
       }
 
-      // 6. Front halves of rings & beacons (passing cleanly in front of polyhedron!)
       ctx.globalAlpha = 1;
       drawRing(2.78, r2TiltX, r2TiltY, r2SpinZ, secondary, isLight ? 0.62 : 0.58, 2.2, 0, Math.PI * 2, false);
       drawRing(2.15, r1TiltX, r1TiltY, r1SpinZ, primary, isLight ? 0.78 : 0.74, 2.5, 0, Math.PI * 2, false);

@@ -5,8 +5,6 @@ const path = require('node:path');
 function createCampusAdapter(address, onEnded) {
   const username = randomBytes(24).toString('base64url');
   const credential = randomBytes(32).toString('base64url');
-  // Node worker ESM resolution uses real files, independently of Electron's
-  // main-process ASAR loader. These two packages are explicitly unpacked.
   const entry = path.join(__dirname, 'campus-adapter-worker.mjs').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
   const worker = new Worker(entry, {
     workerData: { address, username, credential },

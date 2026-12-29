@@ -34,8 +34,6 @@ function permissionRules({ executable, runtimeRoot, dataRoot }) {
     key: `${component}-${protocol}`, component, program, protocol, action: 1, ports: '*', remote: '*',
   })));
   const obs = path.join(dataRoot, 'runtime/obs-fixed-fps/bin/64bit/obs64.exe');
-  // OBS has no loopback-bind setting. Its control client uses IPv4 loopback only.
-  // The explicit remote range excludes all of 127/8, so local IPC is unaffected.
   rules.push({ key: 'obs-local', component: 'obs', program: obs, protocol: 6, action: 1, ports: '4457', remote: '127.0.0.0/255.0.0.0' });
   rules.push({ key: 'obs-external', component: 'obs', program: obs, protocol: 6, action: 0, ports: '4457', remote: '0.0.0.0-126.255.255.255,128.0.0.0-255.255.255.255' });
   return rules.map(rule => ({ ...rule, name: `Roomcast.Network.v1.${scope}.${rule.key}` }));
@@ -62,8 +60,6 @@ $states=@(foreach($s in $specs) {
 }
 
 function setupScript(rules) {
-  // Encoded inline source is passed to RunAs. Never execute an elevated .ps1
-  // from a user-writable directory or remove a user/administrator block rule.
   return `${definitions(rules)}
 $fw=New-Object -ComObject HNetCfg.FwPolicy2
 if ([int]$fw.LocalPolicyModifyState -ne 0) { throw 'NETWORK_POLICY_MANAGED' }
@@ -111,8 +107,6 @@ function createNetworkPermissions({ app, runtimeRoot }) {
   const events = [];
   const startedAt = new Date().toISOString();
   let state = { status: 'not-checked' }, pending = '', attempted = false, installing = null, lastAttempt = null;
-  // Keep one previous run for a user who restarts before exporting diagnostics.
-  // Never recursively retain its previousRun field.
   let previousRun = null;
   const previousRunReady = fs.readFile(diagnosticPath, 'utf8').then(raw => {
     const previous = JSON.parse(raw);
@@ -151,9 +145,6 @@ function createNetworkPermissions({ app, runtimeRoot }) {
         state.status = !value.enabled.length ? 'firewall-disabled' : value.policy !== 0 ? 'managed-policy' : 'ready-or-explicitly-blocked';
         record('setup', 'inspected'); return '';
       }
-      // A receipt describes an attempt; it never overrides current rule state.
-      // Avoid automatic duplicate prompts in this launch, while a deliberate
-      // join/share request or the next launch can retry incomplete setup.
       if (attempted && !retry) { state.status = 'retry-on-request'; record('setup', 'deferred'); return ''; }
       pending = setupScript(rules.filter(rule => missing.some(item => item.key === rule.name)));
       record('setup', 'prepared'); return pending;
@@ -168,7 +159,6 @@ function createNetworkPermissions({ app, runtimeRoot }) {
     pending = '';
     try { await inspect(); } catch { state = { status: 'inspection-unavailable' }; }
     lastAttempt = { ...lastAttempt, finishedAt: new Date().toISOString(), result: mode, code: String(code) };
-    // This is diagnostic only, including migration from beta.6's sticky marker.
     await fs.mkdir(dataRoot, { recursive: true }).then(() => fs.writeFile(receiptPath,
       JSON.stringify({ signature, ...lastAttempt }))).catch(() => {});
     record('setup', mode, code);
@@ -195,7 +185,6 @@ function createNetworkPermissions({ app, runtimeRoot }) {
       if (result.code === 0) systemEvents = JSON.parse(result.output.replace(/^\uFEFF/, ''));
     } catch { }
     await previousRunReady;
-    // Rule changes and notification failures are not proof a dialog was shown.
     return { ...diagnostics(), systemEvents: { ...systemEvents, confirmsVisiblePrompt: false } };
   };
   return { prepare, install, beginAttempt, complete, record, diagnostics, collectDiagnostics };

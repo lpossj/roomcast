@@ -1,7 +1,5 @@
 import { p2pResolutionScale } from './video-quality-tiers.js';
 
-// Chromium reads the encoder's initial estimate from its remote video codec,
-// which is the loopback answer on a physical-direct desktop.
 export function withScreenStartBitrate(sdp, bitrateKbps) {
   if (!(bitrateKbps > 0)) return sdp;
   return sdp.split(/(?=^m=)/m).map(section => {

@@ -16,7 +16,6 @@ $rules = @()
 $stopPath = Join-Path $SessionDirectory 'stop'
 $stage = 'identity'
 function Write-StartupStatus([string]$FileName, [string]$Step, $Failure) {
-  # Only a fixed stage and numeric OS code cross the elevated boundary.
   $code = 0
   $exception = $Failure.Exception
   while ($exception.InnerException) { $exception = $exception.InnerException }
@@ -30,7 +29,6 @@ function Write-StartupStatus([string]$FileName, [string]$Step, $Failure) {
 try {
   if ($DeviceName -notmatch '^Roomcast-[a-f0-9]{8}$') { throw 'Invalid device' }
   if (Test-Path -LiteralPath $stopPath) { return }
-  # Do not let inherited CLI environment override the room's restricted config.
   Get-ChildItem Env: | Where-Object { $_.Name -like 'ET_*' } | ForEach-Object { Remove-Item -LiteralPath ('Env:' + $_.Name) }
   $parent = [Diagnostics.Process]::GetProcessById($ParentId)
   $created = ([DateTimeOffset]$parent.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
@@ -45,8 +43,6 @@ try {
       if ((Get-Item -LiteralPath $cursor -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse point refused' }
       $cursor = [IO.Path]::GetDirectoryName($cursor)
     }
-    # Hold read-only sharing handles through shutdown: refuse a replacement
-    # between the integrity decision and elevated process/DLL loading.
     $handle = [IO.File]::Open($item[0], [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
     $locks += $handle
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -106,8 +102,6 @@ public sealed class CampusJob : IDisposable {
   $job = New-Object CampusJob($corePath, $configPath, $RuntimeDirectory)
   $stage = 'adapter-wait'
   $deadline = [DateTime]::UtcNow.AddSeconds(30)
-  # Use the IP Helper-backed API instead of making NetAdapter/CIM availability
-  # a prerequisite for an otherwise usable Wintun interface.
   while (-not ([Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { $_.Name -eq $DeviceName })) {
     if (-not $job.Running -or $parent.HasExited -or (Test-Path -LiteralPath $stopPath) -or [DateTime]::UtcNow -gt $deadline) { throw 'Adapter unavailable' }
     Start-Sleep -Milliseconds 250
@@ -122,7 +116,6 @@ public sealed class CampusJob : IDisposable {
   $stage = 'running'
   while ($job.Running -and -not $parent.HasExited -and -not (Test-Path -LiteralPath $stopPath)) { Start-Sleep -Milliseconds 300; $parent.Refresh() }
 } catch {
-  # No raw command line, secret, address or exception text crosses into the UI.
   Write-StartupStatus 'failed' $stage $_
 } finally {
   if ($job) { try { $job.Dispose() } catch { } }

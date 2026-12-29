@@ -12,7 +12,6 @@ if (status.stdout.trim() && !process.argv.includes('--allow-dirty')) {
   throw new Error('发布源码包要求工作区干净。请先提交所有发布改动，或使用 --allow-dirty 仅做本地检查。');
 }
 
-// Keep an existing release archive until its replacement is complete.
 mkdirSync(releaseDir, { recursive: true });
 const temporary = `${output}.${process.pid}.tmp`;
 try {

@@ -1,7 +1,5 @@
 import { createRoomcastPeerConnection, mediaIceServers } from '../ice-policy.js';
 
-// The beta.6 desktop engine's roomcast-v2 channel uses a one-byte final flag
-// followed by up to 12 KiB of PeerJS binary data (native/ice-engine/desktop.go).
 const fragmentSize = 12 * 1024;
 const maxMessageSize = 8 * 1024 * 1024;
 
@@ -63,13 +61,12 @@ export class BrowserControlEndpoint {
 
   async candidate(candidate) {
     if (!candidate?.candidate || candidate.candidate.length > 2048) return;
-    // Trickle ICE can precede verification of the signed SDP on either side.
     if (this.pendingCandidates) {
       if (this.pendingCandidates.length < 128) this.pendingCandidates.push(candidate);
       return;
     }
     try { await this.pc.addIceCandidate(candidate); }
-    catch { /* ICE can still nominate another candidate. */ }
+    catch {}
   }
 
   sendControl(buffer) {

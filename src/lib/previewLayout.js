@@ -63,7 +63,6 @@ export function loadShareSettings() {
       'none', 'system', 'application', 'exclude', 'microphone',
       'system-microphone', 'application-microphone', 'exclude-microphone',
     ].includes(saved.audioMode) ? saved.audioMode : legacyAudioMode;
-    // Earlier builds wrote "quality" for every preset, including high-frame-rate sharing.
     clean.performanceMode = defaultShareSettings.performanceMode;
     clean.compatibilityCanvas = false;
     return window.roomcast?.desktop
@@ -106,7 +105,6 @@ export const previewCardWidthFor = (count, width, scale) => {
   const columns = Math.max(1, Math.min(count, previewColumnsFor(count, innerWidth)));
   const baseWidth = Math.max(1, (innerWidth - (gap * (columns - 1))) / columns);
   const minimum = Math.min(260, innerWidth);
-  // Rounding up can make a full row of cards wider than the grid.
   return Math.floor(Math.min(innerWidth, Math.max(minimum, baseWidth * clampPreviewScale(scale))));
 };
 

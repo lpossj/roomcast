@@ -4,7 +4,6 @@ export function startCameraCapture({ width = 1920, height = 1080, fps = 30, faci
   const capabilities = browserCapabilities(window);
   if (!capabilities.camera) throw new Error('当前浏览器或页面权限不支持摄像头共享。');
   if (microphone && !capabilities.microphone) throw new Error('当前页面未允许使用麦克风。');
-  // The request starts directly from the click, before room claiming awaits network I/O.
   return navigator.mediaDevices.getUserMedia({
     video: { width: { ideal: width }, height: { ideal: height }, frameRate: { ideal: fps, max: fps }, facingMode: { ideal: facingMode === 'environment' ? 'environment' : 'user' } },
     audio: microphone ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...(inputDeviceId ? { deviceId: { exact: inputDeviceId } } : {}) } : false,

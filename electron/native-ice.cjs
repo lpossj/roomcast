@@ -2,8 +2,6 @@ const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const path = require('node:path');
 
-// A single unprivileged helper per trusted renderer. The executable path and
-// launch arguments are never supplied by the renderer or by signaling peers.
 function installNativeIce({ ipcMain, owns, window, runtimeRoot, physicalDirect }) {
   const sessions = new Set();
   let child;

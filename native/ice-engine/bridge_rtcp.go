@@ -22,8 +22,6 @@ func captureTimeID(extensions []webrtc.RTPHeaderExtensionParameter) uint8 {
 	return 0
 }
 
-// Forward the original RTP/NTP clock on each track. Generating a new sender
-// report from arrival time at every hop would turn network jitter into A/V skew.
 func bridgeInterceptors(media *webrtc.MediaEngine, sendBudget int) (*interceptor.Registry, func() int, error) {
 	registry := &interceptor.Registry{}
 	for _, kind := range []webrtc.RTPCodecType{webrtc.RTPCodecTypeAudio, webrtc.RTPCodecTypeVideo} {
@@ -78,8 +76,6 @@ func forwardSenderClock(ctx context.Context, ready <-chan struct{}, receiver *we
 			if !ok || sr.SSRC != source {
 				continue
 			}
-			// Keep the original clock mapping until this track has sent RTP
-			// on the connected outgoing leg, so the receiver knows its SSRC.
 			select {
 			case <-ctx.Done():
 				return
@@ -92,7 +88,6 @@ func forwardSenderClock(ctx context.Context, ready <-chan struct{}, receiver *we
 			translated := *sr
 			translated.SSRC = uint32(encodings[0].SSRC)
 			translated.Reports = nil
-			// Both outgoing SSRCs use the same CNAME advertised in Pion's SDP.
 			_ = dest.WriteRTCP([]rtcp.Packet{&translated, rtcp.NewCNAMESourceDescription(translated.SSRC, cname)})
 		}
 	}

@@ -1,4 +1,3 @@
-// Native Roomcast transport. The control interface is an inherited local pipe.
 package main
 
 import (
@@ -157,8 +156,6 @@ func newPeer(c command) (*peer, error) {
 	settings.SetNet(mux.network)
 	settings.SetInterfaceFilter(func(name string) bool { return !campusAdapter.MatchString(name) })
 	if mux.listenPhysicalTCP != nil {
-		// Pion creates active ICE-TCP sockets with its own unpinned dialer.
-		// The browser can dial our physical listeners; never dial via the OS default route.
 		settings.DisableActiveTCP(true)
 	}
 	settings.SetICEUDPMux(mux)
@@ -190,8 +187,6 @@ func newPeer(c command) (*peer, error) {
 		return nil, err
 	}
 	api := webrtc.NewAPI(webrtc.WithMediaEngine(media), webrtc.WithInterceptorRegistry(registry), webrtc.WithSettingEngine(settings))
-	// Do not ask stock gathering to open additional STUN sockets. Explicit survey
-	// candidates below reference the media socket; ICE still validates each pair.
 	pc, err := api.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
 		_ = mux.Close()
@@ -337,7 +332,6 @@ func (p *peer) writeMedia(c command) error {
 	if track == nil || packetizer == nil {
 		return errors.New("track-unavailable")
 	}
-	// Both streams use the same capture epoch; never reset audio/video independently.
 	timestamp := uint32((c.PTS/1000000)*rate + (c.PTS%1000000)*rate/1000000)
 	for _, packet := range packetizer.Packetize(bytes, 0) {
 		packet.Timestamp = timestamp
@@ -443,8 +437,6 @@ func (p *peer) stats() {
 	if p.budget != nil {
 		value["availableBitrate"] = p.budget()
 	}
-	// Poll the active path directly. A full report enumerates all ICE pairs,
-	// RTP streams and certificates for every viewer on the helper command loop.
 	if sctp := p.pc.SCTP(); sctp != nil && sctp.Transport() != nil {
 		transport := sctp.Transport().ICETransport()
 		if pair, err := transport.GetSelectedCandidatePair(); err == nil && pair != nil {

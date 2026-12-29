@@ -1,6 +1,5 @@
 import { useEffect } from 'react';
 
-// Visibility is a presentation state, never a voluntary room departure.
 export default function useBackgroundStatus({ desktop, room, sharing }) {
   useEffect(() => {
     if (desktop) return;

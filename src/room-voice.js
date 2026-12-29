@@ -10,7 +10,6 @@ export function normalizeVoiceSettings(value = {}) {
     defaultMicrophone: value?.defaultMicrophone === true, defaultOutput: value?.defaultOutput === true };
 }
 
-// Follow LiveKit's track-level Web Audio metering; hold the ring briefly between syllables.
 export function createSpeakingDetector() {
   let lastVoice = -Infinity;
   return (samples, now) => {
@@ -46,14 +45,12 @@ export function meterStream(stream, onLevel, context) {
   return () => { clearInterval(timer); source.disconnect(); analyser.disconnect(); if (ownedContext) void context.close().catch(() => {}); };
 }
 
-// LiveKit RemoteTrack exposes the same playout hint. Prefer the standardized
-// millisecond property, retaining the browser's adaptive jitter/loss protection.
 export function preferVoicePlayout(receiver) {
   if (!receiver) return;
   try {
     if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 20;
     else if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = 0.02;
-  } catch { /* Older engines can expose the property without permitting writes. */ }
+  } catch {}
 }
 
 export async function captureMicrophone(inputId, volume, onLevel) {
@@ -70,7 +67,6 @@ export async function captureMicrophone(inputId, volume, onLevel) {
     destination.channelCount = 1;
     source.connect(gain); gain.connect(destination);
     await context.resume();
-    // Metering shares the capture graph and never owns its context or tracks.
     stopMeter = meterStream(destination.stream, onLevel, context);
     let stopped = false;
     return { stream: destination.stream, monitorGraph: { context, node: gain },
@@ -87,13 +83,9 @@ export async function captureMicrophone(inputId, volume, onLevel) {
   }
 }
 
-// Monitor the processed microphone locally; this never changes room mute state
-// or owns the capture tracks. Ending a test must not stop an open room mic.
 export function monitorMicrophone(stream, deviceId, onError, graph) {
   if (graph && (!deviceId || graph.context.setSinkId)) {
     const { context, node } = graph, monitor = context.createGain();
-    // Connect silently until the chosen output device is ready. The room's
-    // MediaStreamDestination remains separate from this local monitor branch.
     monitor.gain.value = 0; node.connect(monitor); monitor.connect(context.destination);
     let active = true;
     const stop = () => {
@@ -119,8 +111,6 @@ export function monitorMicrophone(stream, deviceId, onError, graph) {
   return () => { active = false; audio.muted = true; audio.pause(); audio.srcObject = null; };
 }
 
-// A listener offers one recvonly audio connection per active microphone. This is
-// the existing screen subscribe/answer model, without coupling to screen viewing.
 export class RoomVoice {
   constructor({ socket, selfId, iceServers, onSpeaking, onError }) {
     Object.assign(this, { socket, selfId, iceServers: iceServers?.length ? iceServers : DEFAULT_STUN_ICE, onSpeaking, onError });
@@ -139,14 +129,11 @@ export class RoomVoice {
   sendDescription(entry, kind) {
     const sent = this.send(entry, kind, { sdp: entry.pc.localDescription.sdp,
       route: entry.route, campusCapable: this.canUseCampus() });
-    // The room control channel is ordered; do not serialize ICE on ACK RTTs.
     void this.flushLocalCandidates(entry);
     return sent;
   }
   failed(entry, notify = true) {
     if (this.connections.get(entry.id) !== entry) return;
-    // One fallback per failed ordinary path; do not repeatedly prompt for a
-    // campus network that never connected. A working path may recover once.
     if (entry.side === 'listener' && this.canUseCampus() && this.campusPeers.has(entry.memberId)
       && (!this.campusAttempted.has(entry.memberId) || (entry.route === 'campus' && entry.connected))) {
       this.campusPending.add(entry.memberId);
@@ -187,8 +174,6 @@ export class RoomVoice {
       } else if (state === 'failed' || state === 'closed') {
         this.failed(entry);
       } else if (state === 'disconnected' && entry.connected && !entry.disconnectTimer) {
-        // Allow transient loss to heal; the existing room-voice retry loop owns
-        // reconnection after a persistently disconnected entry is removed.
         entry.disconnectTimer = setTimeout(() => {
           entry.disconnectTimer = null;
           if (!this.closed && pc.connectionState === 'disconnected') this.failed(entry);
@@ -251,7 +236,6 @@ export class RoomVoice {
       }
       if (message.campusCapable === true) this.campusPeers.add(message.from);
       else this.campusPeers.delete(message.from);
-      // Bound a peer to one publisher connection, even with repeated request IDs.
       for (const old of [...this.connections.values()]) if (old.memberId === message.from && old.side === 'publisher') this.remove(old);
       entry = this.create(message.from, message.requestId, 'publisher', route);
       try {

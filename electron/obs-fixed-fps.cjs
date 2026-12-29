@@ -26,7 +26,6 @@ async function exists(file) {
   }
 }
 
-
 const REQUIRED_EMBEDDED_OBS_PATHS = Object.freeze([
   'bin/64bit/obs64.exe',
   'obs-plugins/64bit/obs-websocket.dll',
@@ -127,7 +126,6 @@ async function resolveEmbeddedObsBundle({ candidates = [] } = {}) {
   throw error;
 }
 
-
 async function writeJson(file, value) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, JSON.stringify(value, null, 2), { mode: 0o600 });
@@ -161,7 +159,6 @@ async function waitForObsVirtualCameraState(client, expectedActive, { timeoutMs 
   const cause = lastError ? `；最后错误：${lastError.message}` : '';
   throw new Error(`等待 OBS Virtual Camera ${expectedActive ? '启动' : '停止'}超时（${timeoutMs}ms，${state}${cause}）。`);
 }
-
 
 async function waitForObsVirtualCameraAvailable(engine, { timeoutMs = 12000, pollMs = 200, delayFn = delay } = {}) {
   const deadline = Date.now() + timeoutMs;
@@ -243,9 +240,6 @@ function requestGracefulWindowsProcessClose(pid) {
     };
     let taskkill;
     try {
-      // Intentionally omit /F. For a local GUI process taskkill requests a
-      // normal window close first, allowing OBS/Qt and capture threads to tear
-      // down cleanly. Force termination is a last-resort fallback below.
       taskkill = spawn('taskkill.exe', ['/PID', String(pid)], {
         windowsHide: true,
         stdio: 'ignore',
@@ -297,12 +291,6 @@ function requestForceWindowsProcessTreeKill(pid) {
     };
     let taskkill;
     try {
-      // OBS is an isolated Roomcast-owned helper process. After outputs and
-      // capture inputs have been stopped/removed through obs-websocket, do not
-      // ask the full OBS/Qt frontend to tear itself down. OBS can crash while
-      // freeing frontend/plugin context on exit; terminating the private process
-      // tree avoids that teardown path and also prevents CEF/plugin children
-      // from being orphaned.
       taskkill = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
         windowsHide: true,
         stdio: 'ignore',
@@ -350,9 +338,6 @@ async function terminateManagedObsProcess(child, {
     }
   }
 
-  // Non-Windows tests and the rare taskkill failure use Node's TerminateProcess
-  // path as a final fallback. This is still intentionally non-graceful: all OBS
-  // outputs and inputs were already dismantled before reaching this function.
   let forceIssued = false;
   try { forceIssued = child.kill() !== false; } catch { }
   const fallbackExit = await waitForChildExit(child, fallbackTimeoutMs);
@@ -415,10 +400,6 @@ class ObsWebSocketClient extends EventEmitter {
       const fail = event => settle(reject, new Error(event?.message || 'OBS WebSocket 连接失败。'));
       socket.addEventListener('error', fail, { once: true });
       socket.addEventListener('close', event => {
-        // An OBS restart intentionally closes the previous websocket. Windows
-        // can deliver that old close event after the new OBS websocket has
-        // already connected. A stale socket must never mark the new connection
-        // not-ready or reject requests that belong to the new connection.
         if (!this.#isCurrent(socket, generation)) {
           if (!settled) settle(reject, new Error(`旧 OBS WebSocket 已关闭（${event.code || 0}）。`));
           return;
@@ -434,7 +415,7 @@ class ObsWebSocketClient extends EventEmitter {
           const packet = JSON.parse(String(event.data));
           if (packet.op === 0) {
             const auth = packet.d?.authentication;
-            const identify = { rpcVersion: 1, eventSubscriptions: 512 }; // Vendor events only.
+            const identify = { rpcVersion: 1, eventSubscriptions: 512 };
             if (auth) {
               if (!password) throw new Error('OBS WebSocket 要求密码，但 Roomcast 没有控制密码。');
               identify.authentication = obsAuthentication(password, auth.salt, auth.challenge);
@@ -507,8 +488,6 @@ class ObsWebSocketClient extends EventEmitter {
       this.ready = false;
       return;
     }
-    // Detach the socket before asking the OS to close it. Its eventual close
-    // event is now stale by definition and cannot mutate a later connection.
     this.socket = null;
     this.ready = false;
     this.#rejectPending(new Error('OBS WebSocket 已关闭。'));
@@ -571,11 +550,6 @@ class ObsFixedFpsEngine {
     this.password = '';
     this.version = '';
     this.probes = new Set();
-    // Names OBS already accepted RemoveInput for. obs_source_remove() only
-    // marks the source removed; the OBS object (and therefore GetInputList)
-    // keeps reporting it until the destruction task thread actually frees it.
-    // Those names must never be re-added as "still alive" probes, otherwise
-    // cleanup can never confirm success and sources() fails intermittently.
     this.removedOwnedInputs = new Set();
     this.capture = null;
     this.closing = false;
@@ -614,9 +588,6 @@ class ObsFixedFpsEngine {
     if (workExists && !(await exists(workMarkerPath))) {
       throw new Error(`拒绝覆盖未识别的 OBS 工作目录：${this.obsDir}`);
     }
-    // Never publish an incomplete working copy. Interrupted staging directories
-    // cannot poison the next attempt, and the prior managed copy stays intact
-    // until all replacement files have been copied successfully.
     await fs.mkdir(path.dirname(this.obsDir), { recursive: true });
     const stagingDir = await fs.mkdtemp(`${this.obsDir}.prepare-`);
     try {
@@ -687,8 +658,6 @@ class ObsFixedFpsEngine {
       if (this.nativeSession !== session || this.closing || this.retired) throw new Error('OBS 原生编码操作已取消。');
       return result;
     } catch (error) {
-      // A timed-out reply does not prove that the encoder failed to start.
-      // Stop the matching session before releasing ownership.
       await this.stopNativeMedia({ session }).catch(() => {});
       throw error;
     }
@@ -859,9 +828,6 @@ class ObsFixedFpsEngine {
       '--scene', SCENE, '--minimize-to-tray', '--disable-updater',
       '--disable-missing-files-check', '--websocket_ipv4_only',
     ];
-    // OBS's compile-time bundled-name list cannot include our encoded output.
-    // Portable mode skips system/user plugin paths; clear the only remaining
-    // external overrides so only this managed copy's modules can be loaded.
     const env = { ...process.env };
     for (const key of Object.keys(env)) {
       if (/^OBS_PLUGINS_(DATA_)?PATH$/i.test(key)) delete env[key];
@@ -963,9 +929,6 @@ class ObsFixedFpsEngine {
   }
 
   async removeOwnedInput(inputName) {
-    // RemoveInput marks the source removed, but scene references can survive
-    // until a render tick. A minimized idle OBS may not render that scene.
-    // Detach our scene item explicitly before removing/reusing the input.
     const item = await this.client.request('GetSceneItemId', {
       sceneName: SCENE, sourceName: inputName,
     }).catch(() => null);
@@ -973,11 +936,8 @@ class ObsFixedFpsEngine {
       await this.client.request('RemoveSceneItem', { sceneName: SCENE, sceneItemId: item.sceneItemId });
     }
     await this.client.request('RemoveInput', { inputName }).catch(error => {
-      // Detaching the last scene reference may already destroy the input.
       if (error.code !== 600) throw error;
     });
-    // Only reachable when RemoveInput succeeded (or reported 600 = already
-    // gone). Record it so late enumeration cannot resurrect it as a failure.
     this.removedOwnedInputs.add(inputName);
   }
 
@@ -1005,8 +965,6 @@ class ObsFixedFpsEngine {
           removed.add(inputName);
           this.probes.delete(inputName);
         } catch {
-          // Keep the name tracked. A later pass or close() must retry instead
-          // of forgetting a probe whose WGC thread may still be alive.
           this.probes.add(inputName);
         }
       }
@@ -1029,10 +987,6 @@ class ObsFixedFpsEngine {
   async sources() {
     if (!this.client.ready) throw new Error('OBS 尚未连接。');
 
-    // A previous interrupted enumeration must never leak a monitor/window
-    // capture source into the next cycle. Those sources can own WGC threads.
-    // Retry longer here because a prior probe must be gone before another
-    // enumeration or a real capture is allowed to proceed.
     const stale = await this.cleanupProbeInputs({ timeoutMs: 5000, settleMs: 0 });
     if (stale.remaining.length) {
       throw new Error(`OBS 临时枚举源无法清理：${stale.remaining.join(', ')}`);
@@ -1065,18 +1019,11 @@ class ObsFixedFpsEngine {
             await this.removeOwnedInput(inputName);
             this.probes.delete(inputName);
           } catch {
-            // Do not drop tracking on failure. cleanupProbeInputs()/close()
-            // will retry until OBS confirms the temporary input is gone.
             this.probes.add(inputName);
           }
         }
       }
     } finally {
-      // Enumeration data is already valid at this point. OBS/WGC can
-      // occasionally acknowledge RemoveInput late during the first source scan,
-      // so do not discard a valid source list for a short foreground cleanup.
-      // cleanupProbeInputs() keeps anything it could not remove tracked, and
-      // the next sources()/selectSource() call performs a strict pre-clean.
       await this.cleanupProbeInputs({ timeoutMs: 1200, settleMs: 150 });
     }
     return result;
@@ -1099,8 +1046,6 @@ class ObsFixedFpsEngine {
 
     await this.removeOwnedInput(CAPTURE_INPUT).catch(() => {});
     const descriptor = normalizedType === 'monitor' ? VIDEO_PROBES.monitors : VIDEO_PROBES.windows;
-    // WGC (2) captures GPU-backed windows that OBS Auto can send to BitBlt.
-    // OBS itself falls back to BitBlt on systems without WGC support.
     const inputSettings = normalizedType === 'monitor'
       ? { monitor_id: sourceId, capture_cursor: cursor === true }
       : { window: sourceId, method: 2, cursor: cursor === true, client_area: clientArea !== false };
@@ -1154,9 +1099,6 @@ class ObsFixedFpsEngine {
     if (!this.capture) throw new Error('请先选择 OBS 屏幕或窗口。');
     const current = await this.client.request('GetVirtualCamStatus');
     if (!current.outputActive) await this.client.request('StartVirtualCam');
-    // obs-websocket StartVirtualCam queues the start on OBS's UI thread and can
-    // return before obs_frontend_virtualcam_active() flips to true. Poll the
-    // real status instead of treating the first immediate read as definitive.
     try {
       await waitForObsVirtualCameraState(this.client, true, { timeoutMs: 6000, pollMs: 100 });
     } catch (error) {
@@ -1299,7 +1241,6 @@ class ObsFixedFpsEngine {
             terminateProcess(child, { timeoutMs: terminateTimeoutMs, fallbackTimeoutMs }),
             new Promise(resolve => {
               forceTimer = setTimeout(async () => {
-                // The helper itself may stall; fall back only to our captured child.
                 try { child.kill(); } catch { }
                 const result = await waitForChildExit(child, fallbackTimeoutMs);
                 resolve({ ...result, forced: true, managed: true, timedOut: true });
@@ -1328,10 +1269,6 @@ class ObsFixedFpsEngine {
       if (this.client.ready) {
         await this.stopNativeMedia().catch(() => {});
         if (forcing) return forcedCleanup;
-        // OBS is an internal capture worker, not a user-facing OBS session.
-        // First stop the virtual camera and release every Roomcast-owned WGC
-        // source through the supported websocket API. This gives capture worker
-        // threads time to unwind before the process is terminated.
         await this.stopVirtualCamera().catch(() => {});
         if (forcing) return forcedCleanup;
         await this.removeOwnedInput(CAPTURE_INPUT).catch(() => {});
@@ -1340,10 +1277,6 @@ class ObsFixedFpsEngine {
         probeCleanup = await this.cleanupProbeInputs({ timeoutMs: 3000, pollMs: 100, settleMs: 500, delayFn });
         if (forcing) return forcedCleanup;
 
-        // Ensure the OBS main thread has processed the removals before severing
-        // control. We intentionally do NOT request a normal OBS frontend exit
-        // afterwards: the clean-machine log showed a crash-on-exit at
-        // `Freeing OBS context data`, after all normal shutdown stages began.
         await this.client.request('GetStats').catch(() => {});
         if (forcing) return forcedCleanup;
         await delayFn(250);
@@ -1366,8 +1299,6 @@ class ObsFixedFpsEngine {
         process: processResult,
       };
     };
-    // Establish the deadline before the first cleanup request, including sources
-    // enumeration and websocket shutdown. A hung request cannot block Stop.
     const deadline = new Promise(resolve => {
       cleanupTimer = setTimeout(() => { void forceStop('cleanup-timeout').then(resolve); }, cleanupTimeoutMs);
     });

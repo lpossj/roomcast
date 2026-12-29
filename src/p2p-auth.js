@@ -1,6 +1,5 @@
 export const PEER_AUTH_PROTOCOL = 2;
 export const PEER_AUTH_TIMEOUT_MS = 8_000;
-// The host starts its authentication timer only after the DataChannel opens.
 export const PEER_AUTH_ICE_TIMEOUT_MS = 25_000;
 export const PEER_AUTH_TOTAL_TIMEOUT_MS = PEER_AUTH_ICE_TIMEOUT_MS + PEER_AUTH_TIMEOUT_MS;
 export const MAX_UNAUTHENTICATED_PEERS = 6;
@@ -29,7 +28,6 @@ function authMessage({ roomId, nonce, mode, protocol = PEER_AUTH_PROTOCOL, role 
   if (protocol !== PEER_AUTH_PROTOCOL) throw new Error('P2P 鉴权协议无效。');
   if (!ROOM_ID.test(roomId || '') || !NONCE.test(nonce || '') || mode !== 'invite') throw new Error('P2P 鉴权参数无效。');
   if (!['viewer', 'host'].includes(role) || (role === 'host' && !NONCE.test(clientNonce || ''))) throw new Error('P2P 鉴权角色无效。');
-  // Preserve the v2 viewer proof; host proof is role-separated and viewer-nonce-bound.
   return new TextEncoder().encode(`roomcast-peer-auth-v${PEER_AUTH_PROTOCOL}\n${roomId}\n${mode}\n${nonce}${role === 'host' ? `\nhost\n${clientNonce}` : ''}`);
 }
 

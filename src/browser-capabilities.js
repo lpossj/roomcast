@@ -21,7 +21,6 @@ export function normalizeBrowserShareSettings(settings, capabilities) {
   const camera = capabilities.camera && (settings.sourceType === 'camera' || !capabilities.screen);
   const sourceType = camera ? 'camera' : 'monitor';
   const microphone = capabilities.microphone && (settings.audioMode === 'microphone' || String(settings.audioMode).endsWith('-microphone'));
-  // Old desktop-only app/exclusion preferences must not block browser publishing.
   const system = !camera && capabilities.screen && ['system', 'system-microphone'].includes(settings.audioMode);
   return { ...settings, captureBackend: 'native', sourceType, sourceId: camera ? 'camera' : capabilities.screen ? 'browser' : '',
     audioSourceId: '', audioMode: system ? microphone ? 'system-microphone' : 'system' : microphone ? 'microphone' : 'none',

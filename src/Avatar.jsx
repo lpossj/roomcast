@@ -13,8 +13,6 @@ export function prepareAvatarForRoom(value, animatedAvatars) {
   if (!avatar || animatedAvatars || (avatar.length <= 32 * 1024 && !avatar.startsWith('data:image/gif;'))) {
     return Promise.resolve(avatar);
   }
-  // Older hosts advertise profiles:1 too, but reject GIF and disconnect large RPCs.
-  // Keep the user's original animation locally; only adapt the transmitted avatar.
   if (legacyAvatarTask && legacyAvatarSource === avatar) return legacyAvatarTask;
   legacyAvatarSource = avatar;
   legacyAvatarTask = (async () => {

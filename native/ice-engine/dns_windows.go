@@ -11,8 +11,6 @@ import (
 
 var dnsQueryEx = windows.NewLazySystemDLL("dnsapi.dll").NewProc("DnsQueryEx")
 
-// WinDNS.h DNS_QUERY_REQUEST/RESULT, version 1. A nil callback makes the
-// interface-scoped query synchronous on the existing STUN survey goroutine.
 type dnsQueryRequest struct {
 	version   uint32
 	name      *uint16
@@ -43,7 +41,7 @@ func queryIPv4OnInterface(host string, index uint32) net.IP {
 	result := dnsQueryResult{version: 1}
 	status, _, _ := dnsQueryEx.Call(uintptr(unsafe.Pointer(&request)), uintptr(unsafe.Pointer(&result)), 0)
 	if result.records != nil {
-		defer windows.DnsRecordListFree(result.records, 1) // DnsFreeRecordList
+		defer windows.DnsRecordListFree(result.records, 1)
 	}
 	if status != 0 || result.status != 0 {
 		return nil
@@ -62,7 +60,6 @@ func queryIPv4OnInterface(host string, index uint32) net.IP {
 
 func directStunIPv4(ip net.IP) bool {
 	v4 := ip.To4()
-	// The commonly used TUN fake-IP pool is unreachable through a physical socket.
 	return v4 != nil && !(v4[0] == 198 && (v4[1] == 18 || v4[1] == 19))
 }
 
@@ -81,8 +78,6 @@ func physicalStunResolver(index uint32, fallback func(string, string) (*net.UDPA
 				return &net.UDPAddr{IP: ip, Port: port}, nil
 			}
 		}
-		// Strict TUN policies may block ordinary DNS on the adapter. An
-		// address returned by the system is usable if it is a real IPv4 target.
 		target, err := fallback(network, address)
 		if err == nil && !directStunIPv4(target.IP) {
 			return nil, errors.New("invalid-physical-stun-address")

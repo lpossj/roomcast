@@ -12,16 +12,13 @@ import { createRoomcastPeerConnection, DEFAULT_STUN_ICE, mediaIceServers, turnIc
 import { ack, recordLifecycle } from './lib.js';
 import { createPeerAuthProof, MAX_UNAUTHENTICATED_PEERS, PEER_AUTH_PROTOCOL, PEER_AUTH_TIMEOUT_MS, PEER_AUTH_ICE_TIMEOUT_MS, randomPeerAuthNonce, verifyPeerAuthProof } from './p2p-auth.js';
 import { encodeRelayInvite, optionalRelayIce } from './relay.js';
-import { createP2pVideoPolicy, p2pResolutionScale } from './p2p-video-policy.js';
+import { createP2pVideoPolicy } from './p2p-video-policy.js';
 import { CAMPUS_ANSWER_TIMEOUT_MS } from './fallback-policy.js';
 import { createJoinTrace, recordFailure } from './lifecycle-diagnostics.js';
 import { connectGuestControl, CONTROL_DISCONNECT_GRACE_MS, joinGuestRoom } from './guest-room-join.js';
-import { withTimeout } from './room-operation.js';
-import { enableControlNatPrediction, markControlAuthenticated, markControlFailure } from './control-nat-prediction.js';
-import { enableEnhancedIce, setEnhancedIceRemote } from './enhanced-ice.js';
+import { waitForRoomOperation, withTimeout } from './room-operation.js';
+import { enableEnhancedIce, markControlAuthenticated, markControlFailure, setEnhancedIceRemote } from './enhanced-ice.js';
 import { localNetworkCapabilities, negotiateNetwork } from './network-capabilities.js';
-
-export const P2P_ICE = DEFAULT_STUN_ICE;
 
 const forwarded = [
   'room:state',
@@ -136,7 +133,6 @@ function lockVideoBitrate(sdp, kbps, startAtTarget) {
           : `x-google-max-bitrate=${limit}`;
 
         if (index >= 0) {
-          // Keep the target ceiling, but never pin congestion control to a floor.
           const existing = lines[index].slice(lines[index].indexOf(' ') + 1)
             .split(';').map(value => value.trim())
             .filter(value => value && !/^x-google-(?:start|min|max)-bitrate\s*=/i.test(value));
@@ -150,39 +146,6 @@ function lockVideoBitrate(sdp, kbps, startAtTarget) {
     },
   );
 }
-
-const withAbort = (promise, signal) => {
-  if (!signal) return promise;
-
-  let abort;
-
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => {
-      abort = () => reject(
-        new DOMException(
-          '媒体连接已取消。',
-          'AbortError',
-        ),
-      );
-
-      if (signal.aborted) {
-        abort();
-      } else {
-        signal.addEventListener(
-          'abort',
-          abort,
-          { once: true },
-        );
-      }
-    }),
-  ]).finally(() => {
-    signal.removeEventListener(
-      'abort',
-      abort,
-    );
-  });
-};
 
 const waitForDataQueue = async connection => {
   const started = performance.now();
@@ -229,11 +192,6 @@ const pause = ms => new Promise(
   resolve => setTimeout(resolve, ms),
 );
 
-/**
- * Public PeerServer exchanges ICE metadata only.
- * Room RPCs travel over an encrypted peer data channel
- * to the host's local authoritative room server.
- */
 export class P2PRoom {
   constructor() {
     this.id = '';
@@ -258,8 +216,6 @@ export class P2PRoom {
     this.vdoPending = new Map();
 
     this.vdoPublisher = null;
-    this.vdoPublisherReady = null;
-    this.vdoPublisherGeneration = 0;
 
     this.screenStream = null;
     this.screenSettings = defaultScreenSettings;
@@ -267,8 +223,8 @@ export class P2PRoom {
     this.closed = false;
     this.guestJoinController = new AbortController();
 
-    this.controlIceServers = [...P2P_ICE];
-    this.mediaIceServers = [...P2P_ICE];
+    this.controlIceServers = [...DEFAULT_STUN_ICE];
+    this.mediaIceServers = [...DEFAULT_STUN_ICE];
     this.iceServers = this.controlIceServers;
 
     this.relayInvite = '';
@@ -337,7 +293,6 @@ export class P2PRoom {
     if (event === 'room:resumed'
       && value?.room?.streams?.some(stream => stream.memberId === this.id)
       && !this.screenStream?.active) {
-      // Local capture may have stopped while writes to the old host were paused.
       void Promise.resolve().then(() => this.request('share:stop')).catch(() => {});
     }
     if (event === 'room:credential-revoke') {
@@ -350,9 +305,9 @@ export class P2PRoom {
       if (changed) this.recoveryBackup = null;
       this.inviteSecret = value.inviteSecret;
       if (this.pendingMigrationCommit) this.pendingMigrationCommit.inviteSecret = value.inviteSecret;
-      if (changed && this.screenStream?.active && (this.vdoPublisher || this.vdoPublisherReady)) {
+      if (changed && this.screenStream?.active && this.vdoPublisher) {
         this.stopVdoPublisher();
-        void this.startVdoPublisher(this.screenStream).catch(() => { });
+        this.startVdoPublisher(this.screenStream);
       }
     }
     if (event === 'room:state') {
@@ -455,8 +410,6 @@ export class P2PRoom {
   }
 
   sendLaser(payload) {
-    // Never replay transient coordinates after migration or reconnection, and
-    // never allocate RPC replies/timeouts for every movement packet.
     if (this.closed || !this.connected || this.migrating) return false;
     try {
       if (this.isHost) {
@@ -479,7 +432,6 @@ export class P2PRoom {
   async localSocket() {
     this.assertOpen();
     if (typeof document !== 'undefined' && !window.roomcast?.desktop) {
-      // A joined page must be able to take over even if the static site goes offline.
       this.browserService ??= createBrowserRoomService();
       return this.browserService.connect();
     }
@@ -575,8 +527,6 @@ export class P2PRoom {
               );
               failure.type = error.type;
               reject(failure);
-              // A broker ID is a registration fence, not a consensus protocol.
-              // A former host must retire if a new coordinator holds that ID.
               if (this.peer === peer && this.isHost && error.type === 'unavailable-id') {
                 this.disconnect('房间已由其他成员接管，请重新加入。');
               }
@@ -659,7 +609,7 @@ export class P2PRoom {
         relayResult.iceServers;
 
       this.controlIceServers = [
-        ...P2P_ICE,
+        ...DEFAULT_STUN_ICE,
         ...relay,
       ];
 
@@ -762,8 +712,6 @@ export class P2PRoom {
           this.relayInvite,
         inviteSecret:
           this.inviteSecret,
-        // Non-owner members must re-share the same signaling server they joined through,
-        // otherwise a web link built from their invite silently falls back to public PeerJS.
         peerServer:
           this.peerServer
           || '',
@@ -877,7 +825,7 @@ export class P2PRoom {
       relayResult.iceServers;
 
     this.controlIceServers = [
-      ...P2P_ICE,
+      ...DEFAULT_STUN_ICE,
       ...relay,
     ];
 
@@ -946,7 +894,6 @@ export class P2PRoom {
 
   handleGuestClose(remote, { transportLoss = false } = {}) {
     if (this.closed || this.departure || this.isHost || this.remote !== remote) return;
-    // Only the old host closing its own connection commits an armed handover.
     if (this.pendingMigrationCommit) {
       if (transportLoss) return;
       const payload = this.pendingMigrationCommit;
@@ -958,7 +905,7 @@ export class P2PRoom {
     } else if (this.connected && !this.migrating) {
       this.remote = null;
       if (transportLoss) {
-        try { remote.close(); } catch { /* The old transport is already gone. */ }
+        try { remote.close(); } catch {}
       }
       if (this.recoveryBackup) this.beginRecovery(transportLoss);
       else this.disconnect('房主连接已结束，尚未收到可恢复的房间状态。');
@@ -1025,9 +972,7 @@ export class P2PRoom {
         }
       }
       await Promise.allSettled(notices);
-    } catch {
-      // Backup failure never freezes the live room or delays local exit.
-    } finally {
+    } catch {} finally {
       this.backupBusy = false;
       if (this.backupDirty) this.scheduleRecoveryBackup();
     }
@@ -1054,8 +999,6 @@ export class P2PRoom {
     const rank = backup.transfer.successorIds.indexOf(this.id);
     const deadline = performance.now() + 45_000;
     await pause(250 + Math.max(0, rank) * 900);
-    // Survivors can observe the same ICE loss seconds apart. Give the preferred
-    // successor one grace period, then let the remaining candidates claim the ID.
     const preferredUntil = transportLoss && rank > 0 ? performance.now() + CONTROL_DISCONNECT_GRACE_MS : 0;
     let lastError;
     let mayClaim = rank >= 0;
@@ -1089,8 +1032,6 @@ export class P2PRoom {
             transfer: backup.transfer, ticket: backup.ticket, memberId: this.id,
           });
           if (!result.ok) throw new Error(result.error || '无法恢复房间状态。');
-          // Once consumed by a local import, this ticket may only follow another
-          // winner if startup fails; do not replay the same authority token.
           mayClaim = false;
           this.assertOpen();
           if (candidate.destroyed || candidate.disconnected) throw new Error('接任信令已断开。');
@@ -1127,18 +1068,14 @@ export class P2PRoom {
         candidate?.destroy();
         this.recoveryCandidate = null;
         if (local) {
-          // Closing this temporary trusted socket drops any incomplete import.
           local.removeAllListeners?.();
           local.disconnect();
         }
       }
       if (this.closed) return;
       try {
-        // Rejoining the live host can proceed even while a higher-ranked member has first claim.
         following ??= joinGuestRoom(this, 'recovery', { ticket: backup.ticket }, deadline)
           .then(result => ({ result }), error => ({ error }));
-        // A stale broker registration can outlast the old host's data channel.
-        // Preserve one ongoing join while periodically checking if the room ID is free.
         const nextClaim = deferClaim ? preferredUntil - performance.now() : 1500;
         const outcome = mayClaim ? await Promise.race([following, pause(Math.max(0, nextClaim)).then(() => null)]) : await following;
         if (!outcome) continue;
@@ -1153,7 +1090,6 @@ export class P2PRoom {
         const fresh = this.recoveryBackup;
         const replacementReady = fresh && fresh.ticket !== backup.ticket && lastBackupByConnection.get(this.remote) === fresh;
         if (result.resumedHere && !replacementReady) {
-          // Keep the presented ticket usable until the replacement snapshot reaches this channel.
           if (backup.inviteSecret === this.inviteSecret) this.recoveryBackup = backup;
           this.confirmResumeOn = { connection: this.remote, ticket: backup.ticket };
         } else {
@@ -1735,8 +1671,6 @@ export class P2PRoom {
 
   async leave() {
     if (!this.departure && this.connected) {
-      // Give up the public ID while the authenticated data channels are still
-      // open. An older/offline member must never hold the local exit open.
       let notice;
       if (this.isHost && this.guestMembers.size) {
         this.peer?.disconnect();
@@ -1793,7 +1727,7 @@ export class P2PRoom {
     this.unauthenticated
       .add(connection);
 
-    if (route === 'ordinary') enableControlNatPrediction(connection.peerConnection, {
+    if (route === 'ordinary') enableEnhancedIce(connection.peerConnection, {
       role: 'host', channel: connection.dataChannel, joinAttemptId: trace.id,
     });
     if (campus) {
@@ -1862,8 +1796,6 @@ export class P2PRoom {
       }
     };
 
-    // A frozen/background web guest can keep its data channel alive without
-    // answering JavaScript probes. Only transport close/error removes it.
     connection.on(
       'close',
       cleanup,
@@ -1875,8 +1807,6 @@ export class P2PRoom {
     );
 
     try {
-      // ICE/data-channel setup has its own deadline. Authentication starts
-      // only after a challenge can actually be delivered to the viewer.
       if (!connection.open) {
         await new Promise((resolve, reject) => {
           const finish = error => {
@@ -2033,8 +1963,6 @@ export class P2PRoom {
 
       clearTimeout(timeout);
 
-      // Passing HMAC is not admission. Bound the gap until a successful join
-      // so abandoned authenticated channels cannot reserve all nine slots.
       timeout = setTimeout(() => {
         cleanup();
         try { connection.close(); } catch { }
@@ -2157,9 +2085,6 @@ export class P2PRoom {
 
           const laser = message?.event === 'laser:stroke';
           if (laser) {
-            // The existing room service remains authoritative for membership,
-            // screen membership, permissions and coordinate validation. Laser
-            // traffic has its own allowance and cannot consume control quota.
             if (!socket.data.admitted || closed || !socket.connected || oversized
                 || serializedLength > LASER_MESSAGE_MAX_BYTES
                 || (message.id !== undefined && (typeof message.id !== 'string' || message.id.length > 64))) return;
@@ -2174,8 +2099,6 @@ export class P2PRoom {
               if (!laserQueueBusy(connection)) (socket.volatile || socket).emit('laser:stroke', message.payload);
               return;
             }
-            // Old PR clients send ordinary RPC envelopes. Acknowledge these
-            // without retaining pending requests in the host.
             try {
               const result = await ack(socket, 'laser:stroke', message.payload, 15_000);
               if (connection.open && !laserQueueBusy(connection)) connection.send({ reply: message.id, result });
@@ -2202,8 +2125,6 @@ export class P2PRoom {
             performance.now();
 
           if (message.event === 'image:chunk') {
-            // A valid 10 MiB image needs 214 chunks. Keep its transport budget
-            // separate from room control, matching the server's upload limit.
             if (now - imageWindowStarted > 60_000) {
               imageWindowStarted = now;
               imageRequests = 0;
@@ -2455,13 +2376,9 @@ export class P2PRoom {
   }
 
   async screenSignal(message) {
-    const {
-      kind,
-      requestId,
-      from,
-    } = message;
+    const { kind, requestId, from } = message;
 
-    if (kind === 'frame-status') return; // Delivered to the scoped request listener by dispatch().
+    if (kind === 'frame-status') return;
     if (kind === 'frame-check') {
       const entry = this.screenSessions.get(message.session);
       if (entry?.owner === from) {
@@ -2634,66 +2551,32 @@ export class P2PRoom {
       return;
     }
 
-    if (
-      kind === 'offer'
-    ) {
-      try {
-        // This describes the publisher's route to the coordinator only. Read
-        // it alongside the direct negotiation without holding up its answer.
-        let publisherRelayed = false;
-        const coordinator = this.guestCoordinator(from);
-        if (coordinator && !message.restart && message.route === 'p2p' && this.getTurnMediaIceServers().length) {
-          void this.controlUsesTurnRelay(coordinator.id).then(relayed => { publisherRelayed = relayed; }).catch(() => {});
-        }
-        const result =
-          message.restart === true
-          ? await this.answerScreenRestart(from, message.sdp, requestId, message.session)
-          : await this.answerScreen(
-            from,
-            message.sdp,
-            requestId,
-            message.route || 'p2p',
-            message.networkCapabilities,
-          );
+    if (kind !== 'offer') return;
 
-        if (
-          !this.connected
-          || !this.screenStream?.active
-        ) {
-          this.closeLocalScreen(
-            from,
-            result.session,
-          );
-
-          return;
-        }
-
-        const sent = await this.request(
-          'screen:signal',
-          {
-            kind: 'answer',
-            requestId,
-            to: from,
-            ...result,
-            ...(publisherRelayed ? { publisherRelayed: true } : {}),
-            networkCapabilities: result.networkCapabilities || localNetworkCapabilities(),
-          },
-        );
-        if (sent.ok) this.screenSessions.get(result.session)?.onAnswerSent?.();
-        else this.closeLocalScreen(from, result.session);
-      } catch (error) {
-        if (error?.name === 'AbortError') return;
-        await this.request(
-          'screen:signal',
-          {
-            kind: 'error',
-            requestId,
-            to: from,
-            error:
-              error.message,
-          },
-        ).catch(() => { });
+    try {
+      let publisherRelayed = false;
+      const coordinator = this.guestCoordinator(from);
+      if (coordinator && !message.restart && message.route === 'p2p' && this.getTurnMediaIceServers().length) {
+        void this.controlUsesTurnRelay(coordinator.id).then(relayed => { publisherRelayed = relayed; }).catch(() => {});
       }
+      const result = message.restart === true
+        ? await this.answerScreenRestart(from, message.sdp, requestId, message.session)
+        : await this.answerScreen(from, message.sdp, requestId, message.route || 'p2p', message.networkCapabilities);
+      if (!this.connected || !this.screenStream?.active) {
+        this.closeLocalScreen(from, result.session);
+        return;
+      }
+
+      const sent = await this.request('screen:signal', {
+        kind: 'answer', requestId, to: from, ...result,
+        ...(publisherRelayed ? { publisherRelayed: true } : {}),
+        networkCapabilities: result.networkCapabilities || localNetworkCapabilities(),
+      });
+      if (sent.ok) this.screenSessions.get(result.session)?.onAnswerSent?.();
+      else this.closeLocalScreen(from, result.session);
+    } catch (error) {
+      if (error?.name === 'AbortError') return;
+      await this.request('screen:signal', { kind: 'error', requestId, to: from, error: error.message }).catch(() => {});
     }
   }
 
@@ -2715,12 +2598,6 @@ export class P2PRoom {
       ...settings,
     };
 
-    // Capture backends can return motion hints (OBS camera / canvas). Apply
-    // the sharing preference before any sender or VDO clone is created.
-    // Content type also selects Chromium's encoder/rate-control path. Treat
-    // high-frame-rate sharing as interactive motion, while keeping the user's
-    // resolution preference in RTP parameters. Forcing `detail` for 60 FPS
-    // can accumulate a large motion burst in the pacer after an idle screen.
     const contentHint = this.screenSettings.sourceType === 'camera'
       || Number(this.screenSettings.fps) > 30
       || this.screenSettings.performanceMode === 'smooth' ? 'motion' : 'detail';
@@ -2730,185 +2607,38 @@ export class P2PRoom {
 
     this.nativeScreenPublisher = createNativeScreenPublisher(stream, this.screenSettings);
     this.nativeFallbackOwners = new Set();
-
-    // VDO publisher is started lazily in getVdoDescriptor() only after a viewer enters the preview.
   }
 
-  async startVdoPublisher(
-    stream,
-  ) {
-    const generation =
-      ++this.vdoPublisherGeneration;
-
-    const task = (async () => {
-      const {
-        createVdoScreenPublisher,
-      } = await import(
-        './transports/vdo-screen-publisher.js'
-      );
-
-      if (
-        generation
-        !== this.vdoPublisherGeneration
-        || this.screenStream
-        !== stream
-        || !stream?.active
-      ) {
-        throw new DOMException(
-          '共享已变化。',
-          'AbortError',
-        );
-      }
-
-      const publisher =
-        createVdoScreenPublisher(
-          stream,
-          {
-            label:
-              'Roomcast',
-            quality: this.screenSettings,
-          },
-        );
-
-      if (
-        generation
-        !== this.vdoPublisherGeneration
-        || this.screenStream
-        !== stream
-      ) {
-        await publisher
-          .close()
-          .catch(() => { });
-
-        throw new DOMException(
-          '共享已变化。',
-          'AbortError',
-        );
-      }
-
-      this.vdoPublisher =
-        publisher;
-
-      const descriptor =
-        await publisher.ready;
-
-      if (
-        generation
-        !== this.vdoPublisherGeneration
-        || this.vdoPublisher
-        !== publisher
-        || this.screenStream
-        !== stream
-      ) {
-        await publisher
-          .close()
-          .catch(() => { });
-
-        throw new DOMException(
-          '共享已变化。',
-          'AbortError',
-        );
-      }
-
-      return descriptor;
-    })();
-
-    this.vdoPublisherReady =
-      task;
-
-    try {
-      await task;
-    } catch (error) {
-      if (
-        generation
-        === this.vdoPublisherGeneration
-      ) {
-        if (
-          this.vdoPublisher
-        ) {
-          void this.vdoPublisher
-            .close()
-            .catch(() => { });
-        }
-
-        this.vdoPublisher =
-          null;
-
-        this.vdoPublisherReady =
-          null;
-
-        if (
-          error?.name
-          !== 'AbortError'
-        ) {
-          console.warn(
-            '[Roomcast][VDO] Publisher unavailable; native P2P remains active:',
-            error,
-          );
-        }
-      }
-
-      throw error;
-    }
+  startVdoPublisher(stream) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const ready = import('./transports/vdo-screen-publisher.js').then(({ publishVdoScreen }) => {
+      signal.throwIfAborted();
+      if (!stream.active) throw new DOMException('共享已变化。', 'AbortError');
+      return publishVdoScreen(stream, this.screenSettings, signal);
+    });
+    this.vdoPublisher = { controller, ready };
+    ready.catch(error => {
+      if (signal.aborted) return;
+      this.stopVdoPublisher();
+      if (error?.name !== 'AbortError') console.warn('[Roomcast][VDO] Publisher unavailable:', error);
+    });
   }
 
   async getVdoDescriptor() {
     if (window.roomcast?.physicalDirect) throw new Error('房主使用物理网卡直连。');
-    if (!this.vdoPublisherReady && this.screenStream?.active) {
-      void this.startVdoPublisher(this.screenStream).catch(() => { });
-    }
-    const pending =
-      this.vdoPublisherReady;
-
-    if (!pending) {
-      throw new Error(
-        'VDO Publisher 尚未就绪。',
-      );
-    }
-
-    const descriptor =
-      await withTimeout(
-        pending,
-        12_000,
-        'VDO Publisher 响应超时。',
-      );
-
-    if (
-      !descriptor
-      || this.vdoPublisherReady
-      !== pending
-      || !this.screenStream?.active
-    ) {
-      throw new Error(
-        'VDO Publisher 已失效。',
-      );
-    }
-
+    if (!this.vdoPublisher && this.screenStream?.active) this.startVdoPublisher(this.screenStream);
+    const publisher = this.vdoPublisher;
+    if (!publisher) throw new Error('VDO Publisher 尚未就绪。');
+    const descriptor = await withTimeout(publisher.ready, 12_000, 'VDO Publisher 响应超时。');
+    if (this.vdoPublisher !== publisher || !this.screenStream?.active) throw new Error('VDO Publisher 已失效。');
     return descriptor;
   }
 
   stopVdoPublisher() {
-    this.vdoPublisherGeneration += 1;
-
-    const publisher =
-      this.vdoPublisher;
-
-    this.vdoPublisher =
-      null;
-
-    this.vdoPublisherReady =
-      null;
-
-    if (publisher) {
-      void publisher
-        .close()
-        .catch(error => {
-          console.warn(
-            '[Roomcast][VDO] Publisher cleanup failed:',
-            error,
-          );
-        });
-    }
+    const publisher = this.vdoPublisher;
+    this.vdoPublisher = null;
+    publisher?.controller.abort();
   }
 
   stopScreenStream() {
@@ -2965,8 +2695,6 @@ export class P2PRoom {
       const watching = this.room?.streams?.find(stream => stream.memberId === this.id)?.viewers
         ?.some(viewer => viewer.memberId === owner);
       if (watching && entry.videoTrack.readyState === 'live' && entry.videoTrack.enabled && this.screenStream?.active) {
-        // A new PC for the same watch can reuse its capture track. The closed
-        // PC owns the old encoder. Every other viewer keeps a separate track.
         this.releaseIdleScreenTrack(owner);
         const timer = setTimeout(() => this.releaseIdleScreenTrack(owner), 15000);
         this.idleScreenTracks.set(owner, { source: entry.videoSource, track: entry.videoTrack, timer });
@@ -3431,8 +3159,6 @@ export class P2PRoom {
     const connection = this.memberControl(memberId);
     const pc = connection?.peerConnection;
     if (!connection?.open || connection.roomcastNative || !pc || pc.roomcastCampus) return false;
-    // relayProtocol describes only the local allocation. The selected pair
-    // still identifies TURN when it is the publisher that needs the relay.
     const route = campusStatsRoute(await pc.getStats());
     return connection.open && this.memberControl(memberId) === connection && route === 'TURN中继';
   }
@@ -3441,42 +3167,12 @@ export class P2PRoom {
     return !window.roomcast?.physicalDirect && !!this.campusSecret && !!window.roomcast?.startCampusNetwork && !this.closed;
   }
 
-  async openScreen(
-    owner,
-    pc,
-    {
-      signal,
-      route = 'p2p',
-      onStage,
-      onSession,
-    } = {},
-  ) {
-    if (
-      owner === this.id
-    ) {
-      throw new Error(
-        '本机预览不得使用 P2P、ICE 或 TURN。',
-      );
-    }
-
+  async openScreen(owner, pc, { signal, route = 'p2p', onStage, onSession } = {}) {
+    if (owner === this.id) throw new Error('本机预览不得使用 P2P、ICE 或 TURN。');
     signal?.throwIfAborted();
+    if (!['p2p', 'turn', 'campus', 'native'].includes(route)) throw new Error('未知的屏幕媒体路线。');
 
-    if (
-      ![
-        'p2p',
-        'turn',
-        'campus',
-        'native',
-      ].includes(route)
-    ) {
-      throw new Error(
-        '未知的屏幕媒体路线。',
-      );
-    }
-
-    const requestId =
-      crypto.randomUUID();
-
+    const requestId = crypto.randomUUID();
     const entry = {
       owner,
       pc,
@@ -3485,79 +3181,40 @@ export class P2PRoom {
       onSession,
     };
 
-    this.screenViewers
-      .set(
-        requestId,
-        entry,
-      );
+    this.screenViewers.set(requestId, entry);
 
     let resolveInitialAnswer;
     let offerSent = false;
     let offerRequested = false;
     const outgoingCandidates = [];
 
-    const sendCandidate =
-      candidate => {
-        if (
-          this.connected
-          && this.screenViewers
-            .get(requestId)
-          === entry
-        ) {
-          this.request(
-            'screen:signal',
-            {
-              kind:
-                'candidate',
-              side:
-                'viewer',
-              requestId,
-              to: owner,
-              candidate,
-            },
-          ).catch(() => { });
-        }
-      };
+    const sendCandidate = candidate => {
+      if (!this.connected || this.screenViewers.get(requestId) !== entry) return;
+      void this.request('screen:signal', {
+        kind: 'candidate', side: 'viewer', requestId, to: owner, candidate,
+      }).catch(() => {});
+    };
 
-    pc.onicecandidate =
-      ({ candidate }) => {
-        const value =
-          candidate
-            ? candidate.toJSON()
-            : null;
-
-        if (!offerSent) {
-          outgoingCandidates
-            .push(value);
-        } else {
-          sendCandidate(value);
-        }
-      };
+    pc.onicecandidate = ({ candidate }) => {
+      const value = candidate ? candidate.toJSON() : null;
+      if (offerSent) sendCandidate(value);
+      else outgoingCandidates.push(value);
+    };
 
     if (route === 'p2p' && !(pc instanceof NativeScreenConnection)) enableEnhancedIce(pc, { scope: 'screen-media', role: 'viewer' });
     try {
       if (route === 'campus') {
         onStage?.('local');
-        await withAbort(prepareCampusConnection(this, pc), signal);
+        await waitForRoomOperation(prepareCampusConnection(this, pc), signal);
       }
       onStage?.('answer');
-      let offer =
-        await withAbort(
-          pc.createOffer(),
-          signal,
-        );
-
+      let offer = await waitForRoomOperation(pc.createOffer(), signal);
       const publication = this.room?.streams?.find(stream => stream.memberId === owner);
       if (route === 'p2p' && publication?.nativeCapable !== false) {
-        offer = await withAbort(prepareNativeReceiveOffer(offer), signal);
+        offer = await waitForRoomOperation(prepareNativeReceiveOffer(offer), signal);
       }
 
-      await withAbort(
-        pc.setLocalDescription(
-          offer,
-        ),
-        signal,
-      );
+      await waitForRoomOperation(pc.setLocalDescription(offer), signal);
 
       const promise = new Promise(resolve => { resolveInitialAnswer = resolve; });
       this.screenPending.set(requestId, resolveInitialAnswer);
@@ -3574,88 +3231,33 @@ export class P2PRoom {
           networkCapabilities: localNetworkCapabilities(),
         },
       );
-      // The control channel is ordered. Dispatch the offer first, then trickle
-      // candidates without waiting an extra control round trip for its ACK.
       offerSent = true;
 
-      for (
-        const candidate
-        of outgoingCandidates
-          .splice(0)
-      ) {
-        sendCandidate(
-          candidate,
-        );
-      }
-
-      const sent = await withAbort(offerRequest, signal);
+      for (const candidate of outgoingCandidates.splice(0)) sendCandidate(candidate);
+      const sent = await waitForRoomOperation(offerRequest, signal);
       if (!sent.ok) throw new Error(sent.error);
 
-      const result =
-        await withTimeout(
-          withAbort(
-            promise,
-            signal,
-          ),
-          route === 'campus' ? CAMPUS_ANSWER_TIMEOUT_MS : 12000,
-          '共享者画面连接响应超时。',
-        );
-
-      if (
-        result.kind
-        === 'error'
-      ) {
-        throw new Error(
-          result.error,
-        );
-      }
-
-      entry.session =
-        result.session;
-
+      const timeout = route === 'campus' ? CAMPUS_ANSWER_TIMEOUT_MS : 12_000;
+      const result = await withTimeout(promise, timeout, '共享者画面连接响应超时。', signal);
+      if (result.kind === 'error') throw new Error(result.error);
+      entry.session = result.session;
       setEnhancedIceRemote(pc, result.networkCapabilities);
       entry.network = negotiateNetwork(result.networkCapabilities);
 
-      await withAbort(
-        pc.setRemoteDescription({
-          type: 'answer',
-          sdp:
-            result.sdp,
-        }),
-        signal,
-      );
-
-      for (
-        const candidate
-        of entry.candidates
-          .splice(0)
-      ) {
-        await pc
-          .addIceCandidate(
-            candidate ?? null,
-          )
-          .catch(() => { });
-      }
-
+      await waitForRoomOperation(pc.setRemoteDescription({ type: 'answer', sdp: result.sdp }), signal);
+      for (const candidate of entry.candidates.splice(0)) await pc.addIceCandidate(candidate ?? null).catch(() => {});
       signal?.throwIfAborted();
 
       onStage?.('ice');
       return result;
     } catch (error) {
-      this.screenViewers
-        .delete(requestId);
+      this.screenViewers.delete(requestId);
 
       if (offerRequested) void this.request('screen:signal', { kind: 'cancel', requestId, to: owner }).catch(() => {});
 
       pc.onicecandidate = null;
 
-      if (entry.session) {
-        void this.closeScreen(
-          owner,
-          entry.session,
-        ).catch(() => { });
-      }
-
+      if (entry.session) void this.closeScreen(owner, entry.session).catch(() => {});
       throw error;
     } finally {
       outgoingCandidates.length = 0;
@@ -3664,15 +3266,19 @@ export class P2PRoom {
     }
   }
 
+  restartableScreen(owner, pc) {
+    if (this.closed || !this.connected || pc.signalingState !== 'stable') return;
+    return [...this.screenViewers].find(([, entry]) => entry.owner === owner && entry.pc === pc
+      && entry.session && entry.network?.features.mediaIceRestart && !entry.restartUsed);
+  }
+
   canRestartScreen(owner, pc) {
-    return [...this.screenViewers.values()].some(entry => entry.owner === owner && entry.pc === pc
-      && entry.session && entry.network?.features.mediaIceRestart && !entry.restartUsed
-      && pc.signalingState === 'stable' && !this.closed && this.connected);
+    return Boolean(this.restartableScreen(owner, pc));
   }
 
   async restartScreen(owner, pc, { signal } = {}) {
-    const found = [...this.screenViewers].find(([, entry]) => entry.owner === owner && entry.pc === pc);
-    if (!found || !this.canRestartScreen(owner, pc)) throw new Error('当前画面不支持原连接恢复。');
+    const found = this.restartableScreen(owner, pc);
+    if (!found) throw new Error('当前画面不支持原连接恢复。');
     const [requestId, entry] = found;
     const expectedSession = entry.session;
     entry.restartUsed = true;
@@ -3687,8 +3293,8 @@ export class P2PRoom {
     try {
       signal?.throwIfAborted();
       pc.restartIce();
-      const offer = await withAbort(pc.createOffer(), signal);
-      await withAbort(pc.setLocalDescription(offer), signal);
+      const offer = await waitForRoomOperation(pc.createOffer(), signal);
+      await waitForRoomOperation(pc.setLocalDescription(offer), signal);
       const sent = this.request('screen:signal', {
         kind: 'offer', requestId, to: owner, route: 'p2p', session: expectedSession,
         restart: true, sdp: pc.localDescription.sdp, networkCapabilities: localNetworkCapabilities(),
@@ -3699,7 +3305,7 @@ export class P2PRoom {
       for (const event of outgoing.splice(0)) forward?.call(pc, event);
       const [, result] = await withTimeout(Promise.all([sent, answer]), 8000, '原连接恢复响应超时。', signal);
       if (result.kind !== 'answer' || result.session !== expectedSession) throw new Error(result.error || '原连接恢复未完成。');
-      await withAbort(pc.setRemoteDescription({ type: 'answer', sdp: result.sdp }), signal);
+      await waitForRoomOperation(pc.setRemoteDescription({ type: 'answer', sdp: result.sdp }), signal);
       entry.restarting = false;
       for (const candidate of entry.candidates.splice(0)) await pc.addIceCandidate(candidate ?? null).catch(() => {});
     } finally {
@@ -3717,8 +3323,6 @@ export class P2PRoom {
       || entry.pc.signalingState !== 'stable') throw new Error('原共享连接已不可恢复。');
     entry.restartUsed = true;
     entry.restarting = true;
-    // The wait for an offer ends here. Give this accepted exchange its full
-    // window, even if most of the first timer elapsed before the offer arrived.
     this.waitForScreenReconnect(session, entry);
     try {
       await withTimeout((async () => {
@@ -3739,136 +3343,34 @@ export class P2PRoom {
     } finally { entry.restarting = false; }
   }
 
-  async requestVdoScreen(
-    owner,
-    { signal } = {},
-  ) {
-    if (
-      owner === this.id
-    ) {
-      throw new Error(
-        '本机预览不得使用 VDO。',
-      );
-    }
-
+  async requestVdoScreen(owner, { signal } = {}) {
+    if (owner === this.id) throw new Error('本机预览不得使用 VDO。');
     signal?.throwIfAborted();
-
-    const requestId =
-      crypto.randomUUID();
-
-    const promise =
-      new Promise(resolve => {
-        this.vdoPending.set(
-          requestId,
-          {
-            owner,
-            resolve,
-          },
-        );
-      });
-
+    const requestId = crypto.randomUUID();
+    const reply = new Promise(resolve => this.vdoPending.set(requestId, { owner, resolve }));
     try {
-      const sent =
-        await withAbort(
-          this.request(
-            'screen:signal',
-            {
-              kind:
-                'vdo-request',
-              requestId,
-              to: owner,
-            },
-          ),
-          signal,
-        );
+      const request = this.request('screen:signal', { kind: 'vdo-request', requestId, to: owner });
+      const sent = await waitForRoomOperation(request, signal);
+      if (!sent.ok) throw new Error(sent.error);
 
-      if (!sent.ok) {
-        throw new Error(
-          sent.error,
-        );
-      }
-
-      const result =
-        await withTimeout(
-          withAbort(
-            promise,
-            signal,
-          ),
-          12_000,
-          'VDO 备用连接响应超时。',
-        );
-
-      if (
-        result.kind
-        === 'vdo-error'
-      ) {
-        throw new Error(
-          result.error
-          || 'VDO 备用连接不可用。',
-        );
-      }
-
-      if (
-        result.kind
-        !== 'vdo-descriptor'
-        || !result.vdo
-      ) {
-        throw new Error(
-          'VDO 备用连接描述无效。',
-        );
-      }
-
+      const result = await withTimeout(reply, 12_000, 'VDO 备用连接响应超时。', signal);
+      if (result.kind === 'vdo-error') throw new Error(result.error || 'VDO 备用连接不可用。');
+      if (result.kind !== 'vdo-descriptor' || !result.vdo) throw new Error('VDO 备用连接描述无效。');
       return result.vdo;
     } finally {
-      this.vdoPending
-        .delete(requestId);
+      this.vdoPending.delete(requestId);
     }
   }
 
-  closeScreen(
-    owner,
-    session,
-  ) {
-    for (
-      const [
-        requestId,
-        entry,
-      ]
-      of this.screenViewers
-    ) {
-      if (
-        entry.owner === owner
-        && entry.session
-        === session
-      ) {
-        this.screenViewers
-          .delete(requestId);
-      }
+  closeScreen(owner, session) {
+    for (const [requestId, entry] of this.screenViewers) {
+      if (entry.owner === owner && entry.session === session) this.screenViewers.delete(requestId);
     }
-
-    if (
-      owner === this.id
-    ) {
-      this.closeLocalScreen(
-        owner,
-        session,
-      );
-
-      return Promise.resolve({
-        ok: true,
-      });
+    if (owner === this.id) {
+      this.closeLocalScreen(owner, session);
+      return Promise.resolve({ ok: true });
     }
-
-    return this.request(
-      'screen:signal',
-      {
-        kind: 'close',
-        requestId:
-          crypto.randomUUID(),
-        to: owner,
-        session,
-      },
-    );
+    return this.request('screen:signal', { kind: 'close', requestId: crypto.randomUUID(), to: owner, session });
   }
 
   disconnect(
@@ -3886,7 +3388,6 @@ export class P2PRoom {
     this.backupTimer = null;
     try { this.recoveryCandidate?.destroy(); } catch {}
     this.recoveryCandidate = null;
-    // Failure in one cleanup must not retain the other room connections.
     const release = callback => { try { callback(); } catch { } };
     release(() => stopCampusSession(this));
 

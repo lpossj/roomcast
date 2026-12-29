@@ -1,5 +1,3 @@
-// OBS owns capture/encoding; the bundled libdatachannel owns each remote SRTP
-// transport. This process boundary carries compressed access units only.
 const { spawn } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const path = require('node:path');
@@ -41,8 +39,6 @@ class NativeMedia extends EventEmitter {
     const exe = path.join(this.runtimeRoot, 'runtime/native-media/RoomcastNativeMedia.exe');
     const dll = path.join(this.engine.bundleDir, 'bin/64bit/datachannel.dll');
     if (!fs.existsSync(exe) || !fs.existsSync(dll)) throw new Error('原生媒体组件不可用。');
-    // The helper's C ABI is bound to this bundled binary, not a system DLL or
-    // a future OBS replacement with a possibly different struct layout.
     if (createHash('sha256').update(fs.readFileSync(dll)).digest('hex') !== 'fab6be28221b31b65650deb3e2b994711916b85a5c89d3582f10b742665b7652') throw new Error('原生媒体运行库版本不匹配。');
     this.child = spawn(exe, [dll], {
       cwd: path.dirname(dll), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
@@ -59,10 +55,9 @@ class NativeMedia extends EventEmitter {
       let newline;
       while ((newline = buffered.indexOf('\n')) >= 0) {
         const line = buffered.slice(0, newline); buffered = buffered.slice(newline + 1);
-        try { this.handle(JSON.parse(line)); } catch { /* Ignore a malformed diagnostic, never evaluate it. */ }
+        try { this.handle(JSON.parse(line)); } catch {}
       }
     });
-    // Drain diagnostics without publishing SDP, candidate addresses or secrets.
     this.child.stderr.resume();
     try {
       await new Promise((resolve, reject) => {
@@ -97,8 +92,6 @@ class NativeMedia extends EventEmitter {
   video(packet) {
     if (this.closed || packet?.session !== this.session) return;
     if (typeof packet.data !== 'string' || packet.data.length > 4 * 1024 * 1024) return;
-    // NVENC exposes SPS only with its first encoded frame. Read the actual
-    // Annex-B profile/level before answering, including for lower resolutions.
     if (this.encoderProfileReady && packet.keyframe) {
       const bytes = Buffer.from(packet.data, 'base64');
       for (let i = 0; i + 6 < bytes.length; i++) {
@@ -110,8 +103,6 @@ class NativeMedia extends EventEmitter {
       }
     }
     if (!this.peers.size) return;
-    // Never forward a dependent P frame after dropping its reference. Resume at
-    // an IDR and request one; do not let local IPC backpressure grow unbounded.
     if (this.child.stdin.writableLength > 128 * 1024) {
       this.needKeyframe = true; this.requestKeyframe(); return;
     }
@@ -153,10 +144,6 @@ class NativeMedia extends EventEmitter {
       if (message.type === 'state' && message.state === 'connected') this.requestKeyframe();
     } else if (message.type === 'feedback') {
       if (message.keyframe) this.requestKeyframe();
-      // Receiver estimates can follow application-limited static traffic. Do
-      // not feed that value back into a shared encoder and starve all viewers.
-      // This low-latency native path is fixed-budget. Chromium remains the
-      // congestion-adaptive path for a viewer with sustained observed loss.
       if (message.kind === 'video' && Number.isInteger(message.reportSequence) && message.reportSequence !== peer.lastReport) {
         peer.lastReport = message.reportSequence;
         peer.lossReports = message.fractionLost >= 26 ? (peer.lossReports || 0) + 1 : 0;

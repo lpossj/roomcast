@@ -3,14 +3,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff': 'font/woff', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8', '.webmanifest': 'application/manifest+json' };
-// beta.8 retains protocol-2/roomcast-v1 compatibility with the existing web app.
-// That site keeps ordinary ICE until its enhanced build is explicitly deployed.
 const DEFAULT_WEB_VIEWER_URL = 'https://roomcast-2dy.pages.dev/';
 const PUBLIC_FILE = /^[A-Za-z0-9_.-]+\.(?:js|css|svg|png|ico|woff|woff2|txt|webmanifest)$/;
 
-// The public entry serves only files the Vite build actually emitted, discovered at
-// start time. Every other path (desktop APIs, Socket.IO, server modules, traversal)
-// is a 404 by construction instead of by a hand-maintained allowlist.
 function collectPublicFiles(distDir) {
   const files = new Map([['/', 'index.html']]);
   for (const [prefix, directory] of [['', distDir], ['/assets', path.join(distDir, 'assets')]]) {
@@ -59,8 +54,6 @@ function createStaticViewer(distDir) {
   });
 }
 
-// The web entry is a separately hosted static build. Creating an invite must not
-// require the host to publish a local server or connect to a tunnel edge.
 function createWebInvite({ viewerUrl = DEFAULT_WEB_VIEWER_URL, onState = () => {} } = {}) {
   async function start() {
     if (!viewerUrl) throw new Error('此版本网页尚未部署，请在另一端同版本客户端中粘贴邀请链接。');

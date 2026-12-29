@@ -9,9 +9,6 @@ function bytesToBase64(bytes) {
   return btoa(binary);
 }
 
-/**
- * 15-bit median-cut quantizer reserving index 255 for transparency.
- */
 function quantizeFrameRgba(rgba, pixelCount) {
   const counts = new Uint32Array(32768);
   const keys = [];
@@ -163,14 +160,10 @@ function lzwEncode(indices) {
   return new Uint8Array(out);
 }
 
-/**
- * Encodes RGBA frames into a looping animated GIF89a byte array.
- */
 export function encodeAnimatedGif(frames, width, height) {
   const chunks = [];
   const push = arr => chunks.push(arr instanceof Uint8Array ? arr : new Uint8Array(arr));
 
-  // Header + Logical Screen Descriptor (no GCT)
   push([
     0x47, 0x49, 0x46, 0x38, 0x39, 0x61,
     width & 0xff, (width >> 8) & 0xff,
@@ -178,7 +171,6 @@ export function encodeAnimatedGif(frames, width, height) {
     0x77, 0xff, 0x00,
   ]);
 
-  // NETSCAPE2.0 infinite loop block
   push([
     0x21, 0xff, 0x0b,
     0x4e, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30,
@@ -188,14 +180,12 @@ export function encodeAnimatedGif(frames, width, height) {
   const pixelCount = width * height;
   for (const frame of frames) {
     const delayCs = Math.max(2, Math.min(65535, Math.round(frame.delayCs || 8)));
-    // Graphics Control Extension: disposal = 2 (restore background), transparent flag = 1, index = 255
     push([
       0x21, 0xf9, 0x04, 0x09,
       delayCs & 0xff, (delayCs >> 8) & 0xff,
       0xff, 0x00,
     ]);
 
-    // Image Descriptor with Local Color Table (256 colors)
     push([
       0x2c,
       0x00, 0x00, 0x00, 0x00,
@@ -208,16 +198,16 @@ export function encodeAnimatedGif(frames, width, height) {
     push(palette);
 
     const compressed = lzwEncode(indices);
-    push([0x08]); // LZW minimum code size
+    push([0x08]);
     for (let offset = 0; offset < compressed.length; offset += 255) {
       const slice = compressed.subarray(offset, offset + 255);
       push([slice.length]);
       push(slice);
     }
-    push([0x00]); // Sub-block terminator
+    push([0x00]);
   }
 
-  push([0x3b]); // GIF Trailer
+  push([0x3b]);
 
   let total = 0;
   for (const c of chunks) total += c.length;
@@ -242,10 +232,6 @@ function sampleFrameIndices(totalFrames, maxFrames) {
   return picked;
 }
 
-/**
- * Decodes an oversized GIF via WebCodecs ImageDecoder and re-encodes it
- * into a compact square animated GIF data URL within maxBase64Length.
- */
 export async function compressAnimatedGif(bytes, maxBase64Length = MAX_AVATAR_LENGTH) {
   if (typeof globalThis.ImageDecoder !== 'function') {
     throw new Error('GIF 动图体积过大，请先压缩至 120 KB 以内再上传。');

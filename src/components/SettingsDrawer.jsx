@@ -5,7 +5,7 @@ import { ProfileSettings, VoiceSettings } from '../ProfileAudioSettings.jsx';
 import { savePreference } from '../preferences.js';
 import { fetchRelayIce } from '../relay.js';
 import { getLifecycleDiagnostics } from '../lib.js';
-import { refreshControlNatDiagnostics } from '../control-nat-prediction.js';
+import { refreshEnhancedIceDiagnostics } from '../enhanced-ice.js';
 import { readP2pDiagnostics } from '../p2p-video-policy.js';
 import { APP_VERSION, cleanIpcError } from '../lib/previewLayout.js';
 import { DEFAULT_THEME_COLOR, THEME_MODE_CUSTOM, THEME_MODE_WINDOWS, THEME_PRESETS } from '../lib/theme.js';
@@ -137,7 +137,7 @@ export function UpdatePromptModal({ current, result, install, dontRemind, setDon
 
 function AboutPanel({ version = '' }) {
   const exportDiagnostics = async () => {
-    await refreshControlNatDiagnostics();
+    await refreshEnhancedIceDiagnostics();
     const diagnostics = {
       ...getLifecycleDiagnostics(version),
       networkPermissions: await window.roomcast?.networkDiagnostics?.().catch(() => null) ?? null,
