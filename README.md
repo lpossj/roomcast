@@ -2,7 +2,7 @@
 
 和朋友一起看屏幕、聊语音、发图片。每个房间最多 **10 人**，支持多人同时共享。用激光笔指给对方看，也可以只看自己感兴趣的窗口。
 
-**[打开网页版](https://roomcast-2dy.pages.dev/) · [下载 Windows 版 0.14.5-beta.8](https://github.com/lpossj/roomcast/releases/tag/v0.14.5-beta.8) · [反馈问题](https://github.com/lpossj/roomcast/issues)**
+**[打开网页版](https://roomcast-2dy.pages.dev/) · [下载 Windows 版](#windows-版本) · [反馈问题](https://github.com/lpossj/roomcast/issues)**
 
 ## 选一个入口
 
@@ -13,6 +13,18 @@
 | 手机浏览器 | 点开好友发来的网页邀请，输入昵称即可加入。竖屏聊天，横屏或全屏观看。在支持的设备上也可以共享摄像头画面。 |
 
 无需注册 Roomcast 账号。手机能否共享整个屏幕取决于浏览器支持和系统权限。
+
+## Windows 版本
+
+| 下载 | 版本说明 |
+| --- | --- |
+| [0.14.5-beta.9](https://github.com/lpossj/roomcast/releases/tag/v0.14.5-beta.9) | 在精简版基础上改进直连和丢包后的画面恢复。遇到连接失败或观看停帧时，建议先试这个版本。 |
+| [0.14.5-beta.8 精简版](https://github.com/lpossj/roomcast/releases/tag/v0.14.5-beta.8-Lite) | 移除了未启用的更新程序，简化进房和断线清理流程。 |
+| [0.14.5-beta.8 原版](https://github.com/lpossj/roomcast/releases/tag/v0.14.5-beta.8) | 保留最初发布的 Windows 客户端，由系统管理共享时的进程优先级。 |
+
+这三个版本均为预发布版。每个发布页都提供便携版 EXE、解压版 ZIP 和带第三方组件源码的项目源码 ZIP。两份 beta.8 客户端显示的版本号相同，精简版文件名带 `Lite`。
+
+[网页版](https://roomcast-2dy.pages.dev/) 基于 beta.8 原版，已适配手机竖屏、横屏和触摸操作。
 
 ## 和朋友一起看
 
