@@ -6,6 +6,29 @@ import { BrowserControlEndpoint } from './browser-control-endpoint.js';
 const label = 'roomcast-native-v1';
 const encoder = new TextEncoder();
 
+// PeerJS supports metadata on OFFER only. Carry the answer proof as a
+// session attribute, like x-roomcast-setup, and verify the exact original SDP.
+const answerProof = 'a=x-roomcast-signature:';
+function encodeAnswer(sdp, { at, mac }) {
+  const media = sdp.search(/^m=/m);
+  if (media < 0 || sdp.includes(answerProof)) throw new Error('原生应答格式无效。');
+  return sdp.slice(0, media) + `${answerProof}${at} ${mac}\r\n` + sdp.slice(media);
+}
+
+function decodeAnswer(description) {
+  const sdp = description?.sdp;
+  if (description?.type !== 'answer' || typeof sdp !== 'string' || sdp.length > 65536 + 96) {
+    throw new Error('原生应答格式无效。');
+  }
+  const proof = /^a=x-roomcast-signature:(\d{13}) ([A-Za-z0-9+/]{43}=)\r\n(?=m=)/m.exec(sdp);
+  if (!proof) throw new Error('房主未确认原生连接。');
+  const original = sdp.slice(0, proof.index) + sdp.slice(proof.index + proof[0].length);
+  if (original.includes(answerProof) || original.search(/^m=/m) !== proof.index) {
+    throw new Error('原生应答格式无效。');
+  }
+  return { sdp: original, signature: { at: Number(proof[1]), mac: proof[2] } };
+}
+
 async function signedDescription(room, source, destination, id, type, sdp, signature) {
   const at = signature ? signature.at : Date.now();
   if (!room.inviteSecret || typeof sdp !== 'string' || sdp.length > 65536 || !Number.isSafeInteger(at)
@@ -46,11 +69,12 @@ class NativeControl extends Emitter {
     if (this.closed) return;
     const { provider, peer, room, connectionId } = this;
     const secret = room.inviteSecret;
-    const offerTransit = Date.now() - incoming?.signature?.at;
+    const offerSignature = incoming?.metadata?.signature;
+    const offerTransit = Date.now() - offerSignature?.at;
     if (incoming) {
-      if ((!room.isHost && room.recoveryCandidate !== provider) || !incoming.signature
+      if ((!room.isHost && room.recoveryCandidate !== provider) || !offerSignature || incoming.sdp?.type !== 'offer'
         || !/^[a-f0-9-]{36}$/.test(connectionId)) throw new Error('原生协商请求无效。');
-      await signedDescription(room, peer, provider.id, connectionId, 'offer', incoming.sdp?.sdp, incoming.signature);
+      await signedDescription(room, peer, provider.id, connectionId, 'offer', incoming.sdp.sdp, offerSignature);
     }
     if (this.closed || room.closed || secret !== room.inviteSecret) return this.close();
     const endpoint = this.endpoint = nativeAvailable() ? new NativeEndpoint() : new BrowserControlEndpoint(room.controlIceServers);
@@ -81,11 +105,13 @@ class NativeControl extends Emitter {
     const [sdp] = await endpoint.negotiate({ control: true, offer: incoming?.sdp?.sdp });
     const signature = await signedDescription(room, provider.id, peer, connectionId, type, sdp);
     if (this.closed || secret !== room.inviteSecret) return this.close();
-    this.signal(type.toUpperCase(), { sdp: { type, sdp }, signature, label, reliable: true,
-      serialization: 'binary', metadata: this.metadata });
-    if (incoming && endpoint.waitForBrowser) {
-      // Older browsers don't echo receipt. Only use a bounded estimate for them.
-      endpoint.browserAnswerSent(offerTransit);
+    if (incoming) {
+      this.signal('ANSWER', { sdp: { type, sdp: encodeAnswer(sdp, signature) } });
+      // PeerJS candidates carry ICE only. Use the existing bounded transit estimate.
+      if (endpoint.waitForBrowser) endpoint.browserAnswerSent(offerTransit);
+    } else {
+      this.signal('OFFER', { sdp: { type, sdp }, label, reliable: true,
+        serialization: 'binary', metadata: { ...this.metadata, signature } });
     }
     signaled = true;
     for (const candidate of outgoing) this.signal('CANDIDATE', { candidate });
@@ -100,20 +126,12 @@ class NativeControl extends Emitter {
   async receiveSignal(type, payload) {
     if (this.closed) return;
     if (type === 'ANSWER') {
-      if (this.answerReceived || !payload.signature || !this.endpoint) throw new Error('房主未确认原生连接。');
+      if (this.answerReceived || !this.endpoint) throw new Error('房主未确认原生连接。');
       this.answerReceived = true;
-      await signedDescription(this.room, this.peer, this.provider.id, this.connectionId, 'answer', payload.sdp?.sdp, payload.signature);
-      if (this.closed) return;
-      if (this.endpoint.pc && /^a=x-roomcast-sync:1\r?$/m.test(payload.sdp.sdp)) {
-        // Echo only after verifying the signed answer. Old hosts ignore null candidates.
-        this.signal('CANDIDATE', { candidate: null, answerReceived: true });
-      }
-      await this.endpoint.answer(payload.sdp.sdp);
+      const { sdp, signature } = decodeAnswer(payload.sdp);
+      await signedDescription(this.room, this.peer, this.provider.id, this.connectionId, 'answer', sdp, signature);
+      if (!this.closed) await this.endpoint.answer(sdp);
     } else if (type === 'CANDIDATE') {
-      if (payload.answerReceived === true && payload.candidate === null) {
-        this.endpoint?.alignBrowserReceipt?.();
-        return;
-      }
       if (this.endpoint) await this.endpoint.candidate(payload.candidate);
       else if (this.early.length < 128) this.early.push(payload.candidate);
     }
